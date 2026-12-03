@@ -1585,6 +1585,42 @@ def cmd_graph_query(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_query_id(args: argparse.Namespace) -> int:
+    from graph_wiki.query_log import normalize_question, query_id
+
+    try:
+        identifier = query_id(args.question)
+        normalized = normalize_question(args.question)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        payload = {"query_id": identifier, "normalized": normalized}
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(identifier)
+    return 0
+
+
+def cmd_query_log_check(args: argparse.Namespace) -> int:
+    from graph_wiki.query_log import check_query_log
+
+    vault, _config, _source = resolve_vault_binding(args.vault)
+    if vault is None:
+        print("error: vault not found", file=sys.stderr)
+        return 1
+    report = check_query_log(vault, verify_ids=args.verify_ids)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2 if args.pretty else None))
+    else:
+        print(f"{report['entries']} QUERY line(s) in {report['log']}")
+        for item in report["errors"]:
+            print(f"error: line {item['line']}: {item['message']}", file=sys.stderr)
+        for item in report["warnings"]:
+            print(f"warning: line {item['line']}: {item['message']}", file=sys.stderr)
+    return 0 if report["ok"] else 1
+
+
 def cmd_batch_plan(args: argparse.Namespace) -> int:
     from graph_wiki.batch import plan_batches
     source_dir = Path(args.source_dir).expanduser().resolve()
@@ -3635,6 +3671,28 @@ def build_parser() -> argparse.ArgumentParser:
     gq.add_argument("--max-read", type=int, default=3, help="max pages to return in should_read (default: 3)")
     gq.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     gq.set_defaults(func=cmd_graph_query)
+
+    qid = sub.add_parser(
+        "query-id",
+        help="derive the stable QUERY log id for a question (no vault access)",
+    )
+    qid.add_argument("question", help="question text, routing token optional")
+    qid.add_argument("--json", action="store_true", help="emit query_id and normalized text")
+    qid.set_defaults(func=cmd_query_id)
+
+    qlc = sub.add_parser(
+        "query-log-check",
+        help="validate the QUERY lines appended to a vault's log.md",
+    )
+    qlc.add_argument("--vault", metavar="PATH", help="absolute path to the Obsidian vault")
+    qlc.add_argument(
+        "--verify-ids",
+        action="store_true",
+        help="recompute every query_id from its question and report drift",
+    )
+    qlc.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    qlc.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    qlc.set_defaults(func=cmd_query_log_check)
 
     bp = sub.add_parser(
         "batch-plan",

@@ -497,6 +497,8 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 | 命令 | 作用 |
 |---|---|
 | `graph-query <vault> <question>` | 只读 wikilink 索引回答问题，不打开页面正文 |
+| `query-id <question>` | 为问题生成稳定的 `QUERY` 日志 id（剥离路由 token、归一空白；不访问 vault） |
+| `query-log-check --vault <vault>` | 校验已追加的 `QUERY` 行：格式、枚举、重复 id；`--verify-ids` 同时按问题重算每个 id |
 | `graph-analyse <vault>` | 枢纽节点、社区、意外连接——纯 Python，无额外依赖 |
 | `graph <vault> <subcommand>` | NetworkX 图谱查询：`paths`、`neighbors`、`centrality`、`tag-subgraph`、`communities`、`stats`（需要 `pip install graph-wiki-skills[graph]`） |
 | `batch-plan <vault> <source_dir>` | 把来源目录拆成可并行摄取的批次，并跳过未变更文件 |
@@ -525,6 +527,8 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 
 ```bash
 graph-wiki graph-query /path/to/vault "transformer architecture" --pretty
+graph-wiki query-id "/wiki-query claude video 的执行流程"
+graph-wiki query-log-check --vault /path/to/vault --verify-ids --pretty
 graph-wiki graph-analyse /path/to/vault --top 30 --pretty
 graph-wiki graph /path/to/vault centrality --method pagerank --top 20 --pretty
 graph-wiki graph /path/to/vault paths --from concepts/rate-limiting --to entities/nginx --max-len 4

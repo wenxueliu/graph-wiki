@@ -514,6 +514,8 @@ Available for automation, scripting, and debugging. Skills call some of these in
 | Command | What it does |
 |---|---|
 | `graph-query <vault> <question>` | Answer from the wikilink index without reading page bodies |
+| `query-id <question>` | Derive the stable `QUERY` log id for one question (routing token and whitespace normalized; no vault access) |
+| `query-log-check --vault <vault>` | Validate appended `QUERY` lines: format, enums, duplicate ids; `--verify-ids` also recomputes each id from its question |
 | `graph-analyse <vault>` | God nodes, communities, surprising connections — pure Python, no extra dependencies |
 | `graph <vault> <subcommand>` | NetworkX graph queries: `paths`, `neighbors`, `centrality`, `tag-subgraph`, `communities`, `stats` (needs `pip install graph-wiki-skills[graph]`) |
 | `batch-plan <vault> <source_dir>` | Split a source directory into parallel-ingest batches, skipping unchanged files |
@@ -542,6 +544,8 @@ Available for automation, scripting, and debugging. Skills call some of these in
 
 ```bash
 graph-wiki graph-query /path/to/vault "transformer architecture" --pretty
+graph-wiki query-id "/wiki-query claude video 的执行流程"
+graph-wiki query-log-check --vault /path/to/vault --verify-ids --pretty
 graph-wiki graph-analyse /path/to/vault --top 30 --pretty
 graph-wiki graph /path/to/vault centrality --method pagerank --top 20 --pretty
 graph-wiki graph /path/to/vault paths --from concepts/rate-limiting --to entities/nginx --max-len 4
