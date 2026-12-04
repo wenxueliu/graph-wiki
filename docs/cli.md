@@ -52,7 +52,7 @@ reinstall with `python -m pip install graph-wiki-skills` so both refer to the sa
 
 | Command | What it does |
 |---|---|
-| `setup` | Install selected agent skills in the command directory and write the config file (`<project>/.graph-wiki/config` for setup-created projects; `~/.graph-wiki/config` when unset) |
+| `setup` | Install selected agent skills in the command directory and write the config file (`<project>/.graph-wiki/config` for setup-created projects; `~/.graph-wiki/config` when unset); re-runs detect an existing setup first |
 | `info` | Show install paths, version, and resolved config |
 | `list` | List the bundled skills |
 | `doctor` | Health-check config, vault shape, bootstrap assets, and installed skills |
@@ -71,6 +71,8 @@ graph-wiki setup --project /work/app  # override the command-directory install t
 graph-wiki setup --project-only       # deprecated no-op; setup is always project-local
 graph-wiki setup --copy             # copy skill files instead of symlinking
 graph-wiki setup --copy --skills-only --agent cursor  # command-directory files only; do not touch a vault
+graph-wiki setup --force             # re-run after a previous setup; config is backed up
+graph-wiki setup --skills-only --agent claude  # refresh skill files only
 graph-wiki setup --vault ~/brain --knowledge-pack default --refresh-knowledge-pack-marker  # refresh one same-Pack marker
 graph-wiki setup --remote https://github.com/you/my-wiki.git   # configure sync non-interactively
 
@@ -91,6 +93,23 @@ resolution links that snapshot into the invocation artifacts directory. Use setu
 changing the Knowledge Pack, owner rules, Writing Profile, taxonomy, or stable metadata paths.
 
 Commands other than `setup` and `info` warn you when the command-directory install has gone stale (the package upgraded but skills weren't re-linked). Re-run `graph-wiki setup` in that directory to fix.
+
+### Re-running setup
+
+Setup records `GRAPH_WIKI_VERSION` in the config when it runs. A later `graph-wiki setup` in the
+same project first detects that previous run, compares the recorded version with the installed
+package, and reports the stored vault, Knowledge Pack, and missing skills. It never re-runs blindly.
+
+- In a terminal, setup then asks what to do: re-run the full setup (the existing config is copied
+  to `config.bak` and managed keys are updated while comments and unrelated keys are preserved),
+  update skill files only (config and vault stay untouched), or cancel.
+- Non-interactive setup never overwrites an existing setup on its own. It prints the detected state
+  and exits with status 2; pass `--force` to re-run the full setup, or `--skills-only` to refresh
+  skills. A re-run reuses the stored vault, Knowledge Pack, and detected agent targets, so the
+  original flags are not required again.
+- Any explicit setup flag (`--agent`, `--vault`, `--knowledge-pack`,
+  `--refresh-knowledge-pack-marker`, `--remote`) or `--force` skips the prompt and runs the full
+  setup.
 
 When setup runs in a terminal without `--agent`, it displays a numbered agent menu with no default
 selection. Non-interactive setup requires one or more `--agent NAME` flags, a comma-separated list,

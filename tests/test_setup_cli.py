@@ -21,12 +21,16 @@ def setup_args(**overrides) -> Namespace:
         "knowledge_pack": "default",
         "refresh_knowledge_pack_marker": False,
         "remote": None,
+        "force": False,
     }
     values.update(overrides)
     return Namespace(**values)
 
 
 def isolate_setup_side_effects(monkeypatch, vault: Path, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        cli, "GLOBAL_CONFIG_DIR", tmp_path / "home" / ".graph-wiki"
+    )
     monkeypatch.setattr(cli, "resolve_vault_path", lambda _vault, **_kwargs: str(vault))
     monkeypatch.setattr(cli, "write_config", lambda _vault, _pack, **_kwargs: None)
     monkeypatch.setattr(
@@ -727,3 +731,356 @@ def test_env_example_declares_retrieval_mode_defaults() -> None:
 
     assert "\nWIKI_RETRIEVAL_MODE=live\n" in template
     assert "\nWIKI_PACK_CHANNEL=release\n" in template
+
+
+# ── Re-run detection ────────────────────────────────────────────────────────
+def isolated_config_dir(monkeypatch, tmp_path: Path) -> Path:
+    monkeypatch.delenv("GRAPH_WIKI_CONFIG_DIR", raising=False)
+    home = tmp_path / "home" / ".graph-wiki"
+    monkeypatch.setattr(cli, "GLOBAL_CONFIG_DIR", home)
+    return home
+
+
+def write_config_file(path: Path, values: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(f'{key}="{value}"\n' for key, value in values.items()),
+        encoding="utf-8",
+    )
+
+
+def stored_config(vault: Path, *, version: str | None = None) -> dict[str, str]:
+    return {
+        "OBSIDIAN_VAULT_PATH": str(vault),
+        "OBSIDIAN_KNOWLEDGE_PACK": "default",
+        "GRAPH_WIKI_VERSION": cli.__version__ if version is None else version,
+    }
+
+
+def test_setup_parser_accepts_force() -> None:
+    args = cli.build_parser().parse_args(["setup", "--force"])
+
+    assert args.force is True
+
+
+def test_detect_setup_state_reports_fresh_project(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    isolated_config_dir(monkeypatch, tmp_path)
+
+    state = cli._detect_setup_state(tmp_path / "project")
+
+    assert state.has_config is False
+    assert state.version_status == "never"
+    assert state.vault == ""
+    assert state.needs_full_rerun is True
+
+
+def test_detect_setup_state_reports_version_and_missing_skills(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    vault = tmp_path / "vault"
+    skills = project / ".claude" / "skills"
+    (skills / "wiki-setup").mkdir(parents=True)
+    write_config_file(home / "config", stored_config(vault, version="0.0.1"))
+
+    state = cli._detect_setup_state(project)
+
+    assert state.has_config is True
+    assert state.version_status == "stale"
+    assert state.vault == str(vault)
+    assert state.knowledge_pack == "default"
+    assert "claude" in state.installed_agents
+    gaps = {rel: names for rel, names in state.missing_skills}
+    assert ".claude/skills" in gaps
+    assert "wiki-query" in gaps[".claude/skills"]
+    assert state.needs_full_rerun is True
+
+
+def test_noninteractive_rerun_refuses_overwrite_without_force(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    config = home / "config"
+    write_config_file(config, stored_config(vault))
+    original = config.read_text(encoding="utf-8")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(
+        cli, "write_config", lambda *_a, **_k: pytest.fail("must not overwrite config")
+    )
+
+    result = cli.cmd_setup(
+        setup_args(project=str(project), agent=None, knowledge_pack=None)
+    )
+
+    assert result == 2
+    assert config.read_text(encoding="utf-8") == original
+    captured = capsys.readouterr()
+    assert "Setup already ran" in captured.out
+    assert "--force" in captured.err
+
+
+def test_rerun_reuses_stored_vault_and_pack_on_force(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_config_file(home / "config", stored_config(vault))
+    captured: dict[str, str] = {}
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+
+    def fake_resolve(vault_path: str, pack: str) -> object:
+        captured["vault"] = vault_path
+        captured["pack"] = pack
+        return cli.load_knowledge_pack("default")
+
+    monkeypatch.setattr(cli, "_resolve_setup_knowledge_pack", fake_resolve)
+    monkeypatch.setattr(cli, "scaffold_vault", lambda *_a, **_k: True)
+    monkeypatch.setattr(cli, "install_project", lambda *_a, **_k: set())
+    monkeypatch.setattr(cli, "compile_context_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        cli, "ensure_global_writing_profile", lambda **_k: tmp_path / "WRITING.md"
+    )
+    monkeypatch.setattr(cli, "_maybe_configure_sync", lambda *_a: False)
+    monkeypatch.setattr(cli, "write_config", lambda *_a, **_k: home / "config")
+
+    result = cli.cmd_setup(
+        setup_args(
+            project=str(project), agent=None, knowledge_pack=None, force=True
+        )
+    )
+
+    assert result == 0
+    assert captured == {"vault": str(vault), "pack": "default"}
+
+
+def test_interactive_rerun_can_cancel(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_config_file(home / "config", stored_config(vault))
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "3")
+    monkeypatch.setattr(
+        cli, "write_config", lambda *_a, **_k: pytest.fail("cancel must not write")
+    )
+
+    result = cli.cmd_setup(
+        setup_args(project=str(project), agent=None, knowledge_pack=None)
+    )
+
+    assert result == 0
+
+
+def test_interactive_rerun_can_update_skills_only(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    vault = tmp_path / "vault"
+    (project / ".claude" / "skills" / "wiki-setup").mkdir(parents=True)
+    write_config_file(home / "config", stored_config(vault))
+    installed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "2")
+    monkeypatch.setattr(
+        cli,
+        "install_project",
+        lambda _path, _mode, agents: installed.append(agents) or set(agents),
+    )
+    monkeypatch.setattr(
+        cli, "write_config", lambda *_a, **_k: pytest.fail("skills-only must not write config")
+    )
+
+    result = cli.cmd_setup(
+        setup_args(project=str(project), agent=None, knowledge_pack=None)
+    )
+
+    assert result == 0
+    assert "claude" in installed[0]
+
+
+def test_interactive_rerun_can_overwrite(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_config_file(home / "config", stored_config(vault, version="0.0.1"))
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "1")
+    monkeypatch.setattr(
+        cli,
+        "write_config",
+        lambda vault_path, pack, **_k: written.append((vault_path, pack)),
+    )
+    monkeypatch.setattr(cli, "scaffold_vault", lambda *_a, **_k: False)
+    monkeypatch.setattr(cli, "install_project", lambda *_a, **_k: set())
+    monkeypatch.setattr(cli, "compile_context_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        cli, "ensure_global_writing_profile", lambda **_k: tmp_path / "WRITING.md"
+    )
+    monkeypatch.setattr(cli, "_maybe_configure_sync", lambda *_a: False)
+
+    result = cli.cmd_setup(
+        setup_args(project=str(project), agent=None, knowledge_pack=None)
+    )
+
+    assert result == 0
+    assert written == [(str(vault), "default")]
+
+
+def test_interactive_rerun_reports_version_mismatch(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    write_config_file(home / "config", stored_config(vault, version="0.0.1"))
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "3")
+
+    cli.cmd_setup(setup_args(project=str(project), agent=None, knowledge_pack=None))
+
+    output = capsys.readouterr().out
+    assert "version mismatch" in output
+    assert "Setup version:     0.0.1" in output
+
+
+def test_skills_only_without_agent_uses_detected_targets(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    project = tmp_path / "project"
+    (project / ".claude" / "skills" / "wiki-setup").mkdir(parents=True)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    installed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        cli,
+        "install_project",
+        lambda _path, _mode, agents: installed.append(agents) or set(agents),
+    )
+
+    result = cli.cmd_setup(
+        setup_args(
+            project=str(project), skills_only=True, agent=None, knowledge_pack=None
+        )
+    )
+
+    assert result == 0
+    assert installed and "claude" in installed[0]
+
+
+def test_write_config_preserves_unmanaged_entries_and_backs_up(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    monkeypatch.setenv("GRAPH_WIKI_CONFIG_DIR", str(home))
+    target = home / "config"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "# owner comment\n"
+        'USER_EXTRA="keep-me"\n'
+        'OBSIDIAN_KNOWLEDGE_PACK="old-pack"\n'
+        "BARE=value\n"
+    )
+    target.write_text(original, encoding="utf-8")
+
+    cli.write_config(str(tmp_path / "vault"), "default", start=tmp_path)
+
+    content = target.read_text(encoding="utf-8")
+    assert "# owner comment" in content
+    assert 'USER_EXTRA="keep-me"' in content
+    assert "BARE=value" in content
+    assert 'OBSIDIAN_KNOWLEDGE_PACK="default"' in content
+    assert 'OBSIDIAN_VAULT_PATH="' in content
+    backup = home / "config.bak"
+    assert backup.is_file()
+    assert backup.read_text(encoding="utf-8") == original
+
+
+def test_explicit_agent_flag_reruns_without_prompt(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_config_file(home / "config", stored_config(vault))
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda _prompt: pytest.fail("explicit --agent must not prompt"),
+    )
+    monkeypatch.setattr(
+        cli,
+        "write_config",
+        lambda vault_path, pack, **_k: written.append((vault_path, pack)),
+    )
+    monkeypatch.setattr(cli, "scaffold_vault", lambda *_a, **_k: False)
+    monkeypatch.setattr(cli, "install_project", lambda *_a, **_k: {"claude"})
+    monkeypatch.setattr(cli, "compile_context_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        cli, "ensure_global_writing_profile", lambda **_k: tmp_path / "WRITING.md"
+    )
+    monkeypatch.setattr(cli, "_maybe_configure_sync", lambda *_a: False)
+
+    result = cli.cmd_setup(
+        setup_args(
+            project=str(project), agent=["claude"], knowledge_pack=None
+        )
+    )
+
+    assert result == 0
+    assert written == [(str(vault), "default")]
+
+
+def test_interactive_rerun_default_prefers_full_setup_when_version_differs(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    home = isolated_config_dir(monkeypatch, tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    write_config_file(home / "config", stored_config(vault, version="0.0.1"))
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+    monkeypatch.setattr(
+        cli,
+        "write_config",
+        lambda vault_path, pack, **_k: written.append((vault_path, pack)),
+    )
+    monkeypatch.setattr(cli, "scaffold_vault", lambda *_a, **_k: False)
+    monkeypatch.setattr(cli, "install_project", lambda *_a, **_k: set())
+    monkeypatch.setattr(cli, "compile_context_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        cli, "ensure_global_writing_profile", lambda **_k: tmp_path / "WRITING.md"
+    )
+    monkeypatch.setattr(cli, "_maybe_configure_sync", lambda *_a: False)
+
+    result = cli.cmd_setup(
+        setup_args(project=str(project), agent=None, knowledge_pack=None)
+    )
+
+    assert result == 0
+    assert written == [(str(vault), "default")]

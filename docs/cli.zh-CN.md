@@ -51,7 +51,7 @@ python -m graph_wiki setup --vault C:\Users\you\brain
 
 | 命令 | 作用 |
 |---|---|
-| `setup` | 在命令所在目录安装所选 agent 的 skill，并写入配置文件（由 setup 创建的项目为 `<project>/.graph-wiki/config`；未设置时为 `~/.graph-wiki/config`） |
+| `setup` | 在命令所在目录安装所选 agent 的 skill，并写入配置文件（由 setup 创建的项目为 `<project>/.graph-wiki/config`；未设置时为 `~/.graph-wiki/config`）；重跑时先检测已有安装 |
 | `info` | 显示安装路径、版本与解析后的配置 |
 | `list` | 列出内置 skill |
 | `doctor` | 健康检查配置、vault 形态、bootstrap 资源与已安装 skill |
@@ -70,6 +70,8 @@ graph-wiki setup --project /work/app  # 覆盖命令所在目录这一安装目�
 graph-wiki setup --project-only       # 已废弃的空操作；setup 始终是项目本地安装
 graph-wiki setup --copy             # 复制 skill 文件，而不是创建符号链接
 graph-wiki setup --copy --skills-only --agent cursor  # 只写命令目录文件；不触碰 vault
+graph-wiki setup --force             # 已有安装后重跑；配置会先备份
+graph-wiki setup --skills-only --agent claude  # 只刷新 skill 文件
 graph-wiki setup --vault ~/brain --knowledge-pack default --refresh-knowledge-pack-marker  # 刷新同一个 Pack 的标记
 graph-wiki setup --remote https://github.com/you/my-wiki.git   # 非交互式配置同步
 
@@ -90,6 +92,20 @@ artifacts 目录。当你更改 Knowledge Pack、owner rules、Writing Profile�
 
 除 `setup` 与 `info` 外，其他命令都会在命令所在目录的安装已过期时给出警告（包已升级，但 skill 尚未
 重新链接）。在该目录重新运行 `graph-wiki setup` 即可修复。
+
+### 重复运行 setup
+
+setup 运行时会向配置写入 `GRAPH_WIKI_VERSION`。之后在同一项目再次运行 `graph-wiki setup` 时，它会先
+检测上一次运行、比较记录的版本与已安装包，并报告保存的 vault、Knowledge Pack 与缺失的 skill，而不会
+直接重跑。
+
+- 在终端中，setup 会询问下一步：完整重跑（现有配置复制为 `config.bak`，只更新受管键，保留注释与
+  无关键）、仅更新 skill 文件（配置与 vault 保持不变），或取消。
+- 非交互式 setup 绝不会自行覆盖已有安装。它会打印检测到的状态并以状态码 2 退出；需要完整重跑请传
+  `--force`，只刷新 skill 请传 `--skills-only`。重跑会复用已保存的 vault、Knowledge Pack 与检测到的
+  agent 目标，因此不需要再次提供原始参数。
+- 任何显式的 setup 参数（`--agent`、`--vault`、`--knowledge-pack`、
+  `--refresh-knowledge-pack-marker`、`--remote`）或 `--force` 都会跳过询问并执行完整 setup。
 
 在终端中运行 setup 且未传 `--agent` 时，它会显示一个带编号的 agent 菜单，且没有默认选中项。非交互
 式 setup 必须显式提供一个或多个 `--agent NAME`、逗号分隔列表、`--agent all`，或 `--agent none`；

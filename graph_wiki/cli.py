@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypedDict
@@ -345,9 +346,13 @@ def _print_setup_knowledge_packs(
     return available
 
 
-def _select_setup_knowledge_pack(requested_knowledge_pack: str | None) -> str:
+def _select_setup_knowledge_pack(
+    requested_knowledge_pack: str | None, *, fallback: str = ""
+) -> str:
     if requested_knowledge_pack is not None:
         return requested_knowledge_pack
+    if fallback:
+        return fallback
     if not sys.stdin.isatty():
         raise ValueError("non-interactive setup requires --knowledge-pack NAME")
 
@@ -712,10 +717,14 @@ def resolve_vault_path(cli_vault: str | None, *, start: Path | None = None) -> s
     return ""
 
 
-def _select_setup_vault(cli_vault: str | None, *, start: Path | None = None) -> str:
+def _select_setup_vault(
+    cli_vault: str | None, *, start: Path | None = None, fallback: str = ""
+) -> str:
     """Resolve setup's vault, prompting with the project directory as default."""
     if cli_vault is not None:
         return resolve_vault_path(cli_vault, start=start)
+    if fallback:
+        return fallback
     if not sys.stdin.isatty():
         return resolve_vault_path(None, start=start)
 
@@ -744,6 +753,45 @@ def _stable_context_config(
     }
 
 
+def _write_config_values(target: Path, values: dict[str, str]) -> None:
+    """Update managed keys in *target* while preserving everything else.
+
+    Existing lines (comments, unrelated keys, key order) are kept verbatim;
+    managed keys are replaced in place or appended when absent. The write is
+    atomic so a failure leaves the previous config intact.
+    """
+    existing: list[str] = []
+    if target.exists():
+        existing = target.read_text(encoding="utf-8").splitlines()
+    managed = set(values)
+    seen: set[str] = set()
+    output: list[str] = []
+    for line in existing:
+        match = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
+        if match and match.group(1) in managed:
+            key = match.group(1)
+            output.append(f'{key}="{values[key]}"')
+            seen.add(key)
+        else:
+            output.append(line)
+    for key, value in values.items():
+        if key not in seen:
+            output.append(f'{key}="{value}"')
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{target.name}-", suffix=".tmp", dir=target.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write("\n".join(output).rstrip("\n") + "\n")
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
 def write_config(
     vault_path: str, knowledge_pack: str, *, start: Path | None = None
 ) -> Path:
@@ -759,9 +807,13 @@ def write_config(
         "GRAPH_WIKI_REPO": str(repo_root),
         "GRAPH_WIKI_VERSION": __version__,
     }
-    target.write_text(
-        "".join(f'{key}="{value}"\n' for key, value in values.items())
-    )
+    if target.exists():
+        # A re-run must be recoverable: keep the previous file next to the new
+        # one (one rolling backup) before any managed key changes.
+        backup = target.with_name(f"{target.name}.bak")
+        shutil.copy2(target, backup)
+        print(f"✅  Backed up previous config → {backup}")
+    _write_config_values(target, values)
     print(f"✅  Config written to {target}")
     return target
 
@@ -1376,6 +1428,175 @@ def _maybe_configure_sync(vault_path: Path, remote_arg: str | None) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class SetupState:
+    """Read-only snapshot of an existing setup, used to decide what to re-run."""
+
+    config_path: Path
+    vault: str
+    knowledge_pack: str
+    setup_version: str
+    installed_agents: tuple[str, ...]
+    missing_skills: tuple[tuple[str, tuple[str, ...]], ...]
+
+    @property
+    def has_config(self) -> bool:
+        return self.config_path.is_file()
+
+    @property
+    def version_status(self) -> str:
+        """One of ``never``, ``legacy``, ``stale``, or ``up_to_date``."""
+        if not self.has_config:
+            return "never"
+        if not self.setup_version:
+            return "legacy"
+        return "up_to_date" if self.setup_version == __version__ else "stale"
+
+    @property
+    def needs_full_rerun(self) -> bool:
+        """True when re-running setup is the recommended choice over skills only."""
+        return self.version_status in {"never", "legacy", "stale"} or not self.vault
+
+
+def _detect_installed_agents(project_dir: Path) -> tuple[str, ...]:
+    """Agents whose project skill directory already contains bundled skills."""
+    bundled = set(list_skills())
+    found: set[str] = set()
+    for agent, rel, _label in PROJECT_AGENT_DIRS:
+        directory = project_dir / rel
+        if not directory.is_dir():
+            continue
+        installed = {
+            entry.name
+            for entry in directory.iterdir()
+            if entry.is_symlink() or entry.is_dir()
+        }
+        if installed & bundled:
+            found.add(agent)
+    return tuple(agent for agent in SETUP_AGENT_NAMES if agent in found)
+
+
+def _missing_project_skills(
+    project_dir: Path,
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Bundled skills missing from each existing agent skill directory."""
+    bundled = set(list_skills())
+    gaps: list[tuple[str, tuple[str, ...]]] = []
+    for rel in dict.fromkeys(rel for _agent, rel, _label in PROJECT_AGENT_DIRS):
+        directory = project_dir / rel
+        if not directory.is_dir():
+            continue
+        installed = {
+            entry.name
+            for entry in directory.iterdir()
+            if entry.is_symlink() or entry.is_dir()
+        }
+        missing = tuple(sorted(bundled - installed))
+        if missing:
+            gaps.append((rel, missing))
+    return tuple(gaps)
+
+
+def _detect_setup_state(project_dir: Path) -> SetupState:
+    """Inspect an existing setup without writing anything."""
+    config_path = global_config_path(start=project_dir)
+    values = _read_config_file(config_path)
+    return SetupState(
+        config_path=config_path,
+        vault=values.get("OBSIDIAN_VAULT_PATH", "").strip(),
+        knowledge_pack=values.get("OBSIDIAN_KNOWLEDGE_PACK", "").strip(),
+        setup_version=values.get("GRAPH_WIKI_VERSION", "").strip(),
+        installed_agents=_detect_installed_agents(project_dir),
+        missing_skills=_missing_project_skills(project_dir),
+    )
+
+
+def _print_setup_state(state: SetupState) -> None:
+    label = {
+        "up_to_date": "matches installed package",
+        "stale": "version mismatch",
+        "legacy": "no GRAPH_WIKI_VERSION recorded (older setup)",
+        "never": "not recorded",
+    }[state.version_status]
+    print("\n Setup already ran (detected an existing config)\n")
+    print(f"   Setup version:     {state.setup_version or '(never recorded)'}")
+    print(f"   Installed package: {__version__}")
+    print(f"   Version check:     {label}")
+    print(f"   Config:            {state.config_path}")
+    print(f"   Vault:             {state.vault or '(not configured)'}")
+    print(f"   Knowledge Pack:    {state.knowledge_pack or '(not recorded)'}")
+    if state.installed_agents:
+        rels = dict.fromkeys(
+            rel
+            for agent, rel, _label in PROJECT_AGENT_DIRS
+            if agent in set(state.installed_agents)
+        )
+        print(f"   Agent skills:      {', '.join(rels)}")
+    if state.missing_skills:
+        gaps = ", ".join(f"{rel} ({len(names)})" for rel, names in state.missing_skills)
+        print(f"   Missing skills:    {gaps}")
+    else:
+        print("   Missing skills:    none")
+
+
+def _prompt_existing_setup(state: SetupState) -> str:
+    """Ask what to do about an existing setup; returns overwrite/skills/cancel."""
+    default = "1" if state.needs_full_rerun else "2"
+    print("\n   1) Re-run full setup (backs up config; vault content preserved)")
+    print("   2) Update skills only (config and vault untouched)")
+    print("   3) Cancel")
+    while True:
+        try:
+            answer = input(f"\n  Choose [1/2/3] (default: {default}): ").strip() or default
+        except EOFError:
+            return "cancel"
+        if answer in {"1", "2", "3"}:
+            return {"1": "overwrite", "2": "skills", "3": "cancel"}[answer]
+        print("  Enter 1, 2, or 3.")
+
+
+def _run_setup_skills_only(
+    project_dir: Path,
+    mode: str,
+    *,
+    raw_agents: list[str] | None,
+    fallback_agents: tuple[str, ...] = (),
+) -> int:
+    """Install or refresh skill files without touching config or a vault."""
+    if raw_agents is not None:
+        try:
+            selected_agents = _parse_setup_agents(raw_agents)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        selected_agents = fallback_agents or _detect_installed_agents(project_dir)
+        if not selected_agents and sys.stdin.isatty():
+            try:
+                selected_agents = _select_setup_agents(None)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+    if not selected_agents:
+        print(
+            "error: no agents selected; pass --agent NAME (repeatable) or --agent all",
+            file=sys.stderr,
+        )
+        return 2
+    installed_agents = install_project(project_dir, mode, selected_agents)
+    unavailable = set(selected_agents) - installed_agents
+    if unavailable:
+        print(
+            "⚠️  No selected install scope for: " + ", ".join(sorted(unavailable)),
+            file=sys.stderr,
+        )
+    print(
+        f"\n✅  Skills installed for: "
+        f"{', '.join(sorted(installed_agents)) or 'none'}  (mode: {mode})"
+    )
+    return 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     if args.list_agents:
         _print_setup_agents()
@@ -1388,20 +1609,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
             _print_setup_knowledge_packs(choices)
         return 0
 
-    if args.agent is None and not sys.stdin.isatty():
-        print(
-            "error: non-interactive setup requires --agent NAME, --agent all, or --agent none",
-            file=sys.stderr,
-        )
-        return 2
-    try:
-        selected_agents = _select_setup_agents(args.agent)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
     mode = "symlink" if (not _IS_WINDOWS and not args.copy) else "copy"
     project_dir = Path(args.project or os.getcwd()).expanduser().resolve()
+    force = bool(getattr(args, "force", False))
+
     if args.skills_only:
         if args.vault or args.knowledge_pack or args.refresh_knowledge_pack_marker or args.remote:
             print(
@@ -1410,27 +1621,66 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        if not selected_agents:
+        return _run_setup_skills_only(project_dir, mode, raw_agents=args.agent)
+
+    # Detect a previous setup before selecting anything: its version decides
+    # whether a full re-run is needed, and its values are reused as defaults so
+    # a re-run does not demand the original flags again.
+    state = _detect_setup_state(project_dir)
+    explicit_change = bool(
+        args.agent
+        or args.vault
+        or args.knowledge_pack
+        or args.refresh_knowledge_pack_marker
+        or args.remote
+    )
+    if state.has_config and not force and not explicit_change:
+        _print_setup_state(state)
+        if not sys.stdin.isatty():
+            # Never overwrite on a non-interactive re-run without an explicit
+            # choice: report the state and the two safe options instead.
             print(
-                "error: no agents selected; pass --agent NAME (repeatable) or --agent all",
+                "\n  No changes made. Choose explicitly:\n"
+                "    graph-wiki setup --force                # re-run full setup (config is backed up)\n"
+                "    graph-wiki setup --skills-only --agent claude  # update skill files only\n",
                 file=sys.stderr,
             )
             return 2
-        installed_agents = install_project(project_dir, mode, selected_agents)
-        unavailable = set(selected_agents) - installed_agents
-        if unavailable:
+        choice = _prompt_existing_setup(state)
+        if choice == "cancel":
+            print("  No changes made.")
+            return 0
+        if choice == "skills":
+            return _run_setup_skills_only(
+                project_dir,
+                mode,
+                raw_agents=args.agent,
+                fallback_agents=state.installed_agents,
+            )
+    elif state.has_config:
+        _print_setup_state(state)
+        print("  Re-running full setup (the existing config will be backed up).")
+
+    if args.agent is None and state.has_config:
+        selected_agents = state.installed_agents
+    else:
+        if args.agent is None and not sys.stdin.isatty():
             print(
-                "⚠️  No selected install scope for: " + ", ".join(sorted(unavailable)),
+                "error: non-interactive setup requires --agent NAME, --agent all, or --agent none",
                 file=sys.stderr,
             )
-        print(
-            f"\n✅  Skills installed for: "
-            f"{', '.join(sorted(installed_agents)) or 'none'}  (mode: {mode})"
-        )
-        return 0
+            return 2
+        try:
+            selected_agents = _select_setup_agents(args.agent)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     try:
-        selected_knowledge_pack = _select_setup_knowledge_pack(args.knowledge_pack)
+        selected_knowledge_pack = _select_setup_knowledge_pack(
+            args.knowledge_pack,
+            fallback=state.knowledge_pack if state.has_config else "",
+        )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1439,7 +1689,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print("║         graph-wiki — Agent Setup              ║")
     print("╚══════════════════════════════════════════════════╝\n")
 
-    vault_path = _select_setup_vault(args.vault, start=project_dir)
+    vault_path = _select_setup_vault(
+        args.vault,
+        start=project_dir,
+        fallback=state.vault if state.has_config else "",
+    )
     try:
         knowledge_pack = _resolve_setup_knowledge_pack(vault_path, selected_knowledge_pack)
     except KnowledgePackContractError as exc:
@@ -4776,6 +5030,12 @@ def _add_setup_args(sp: argparse.ArgumentParser) -> None:
         "--project-only",
         action="store_true",
         help="deprecated compatibility flag; setup is always project-local",
+    )
+    sp.add_argument(
+        "--force",
+        action="store_true",
+        help="re-run setup even when a previous setup is detected; the existing "
+        "config is backed up to config.bak before managed keys change",
     )
     sp.add_argument(
         "--skills-only",
