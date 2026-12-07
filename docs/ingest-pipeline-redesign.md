@@ -6,8 +6,9 @@ Status: **V1 implemented (`wiki-folder-ingest` and `wiki-ingest`)**
 
 This document remains the contract for the recoverable `wiki-folder-ingest` Job/Packet pipeline.
 The separate, workflow-free `wiki-ingest` skill provides the lightweight alternative: every Source
-File is normalized into one or more independent documents, each handled by a parent-dispatched
-fresh `general-purpose` subagent in serialized order and committed directly to `.manifest.json`.
+File is normalized into one or more independent documents, and each document runs through three
+fixed stages — a deterministic brief, one fresh subagent per page, and a deterministic
+finalization that owns `index.md`, `log.md`, `hot.md`, and the manifest.
 
 Implementation mapping:
 
@@ -15,11 +16,13 @@ Implementation mapping:
 - minimal Job and Packet contracts: `graph_wiki/ingest_pipeline.py`;
 - CLI materialization boundary: `text-chunk-plan`, `text-chunk-read`, `text-chunk-strategies`;
 - lightweight document normalization: `text-document-plan`, `text-document-read`, `text-document-commit`;
+- lightweight pre-write brief: `text-ingest-brief` (`graph_wiki/ingest_brief.py`);
+- lightweight deterministic finalization: `text-document-finalize` (`graph_wiki/finalize.py`);
 - recoverable Job lifecycle: `text-ingest-plan`, `text-ingest-status`, `text-ingest-extract`,
   `text-ingest-report`, `text-ingest-packet-check`, `text-ingest-unit-advance`,
   `text-ingest-inline-check`, `text-ingest-inline-advance`;
 - orchestration and extraction: `wiki-folder-ingest` and `wiki-source-text`;
-- lightweight document dispatch: parent Agent `Task` calls to `wiki-ingest-document`;
+- lightweight document dispatch: one parent-dispatched subagent per page to `wiki-ingest-document`;
 - serialized integration: `wiki-packet-integrate`.
 
 ## 1. Decision summary
@@ -482,9 +485,13 @@ graph-wiki text-chunk-read <source> \
   --start-byte <N> --end-byte <N> --expect-hash sha256:<hex>
 graph-wiki text-chunk-strategies --pretty
 
-# Lightweight wiki-ingest path (no Job, no Packet)
+# Lightweight wiki-ingest path (no Job, no Packet): brief -> write -> finalize
 graph-wiki text-document-plan <source>
 graph-wiki text-document-read <plan.json> --document-id <id>
+graph-wiki text-ingest-brief <plan.json> --document-id <id> \
+  --markdown <brief.md> --output <brief.json>
+graph-wiki text-document-finalize <plan.json> --document-id <id> \
+  --created-page <page> --updated-page <page> --lint
 graph-wiki text-document-commit <plan.json> --document-id <id>
 
 # Recoverable wiki-folder-ingest Job lifecycle

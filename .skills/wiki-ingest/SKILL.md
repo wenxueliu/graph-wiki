@@ -16,6 +16,14 @@ description: >
 中间文档。document 是独立执行输入，但不是 Wiki 页面边界；页面仍按 canonical topic
 existing-first 归并。
 
+执行分为三段固定职责，模型只出现在第二段：
+
+| 段 | 谁做 | 做什么 |
+|---|---|---|
+| brief | 确定性 CLI | 候选页、路由、页面样例、词表 |
+| write | 每个页面一个 fresh subagent | 只写页面，不碰 special files |
+| finalize | 确定性 CLI | index/log/hot + manifest 原子提交 |
+
 ## Runtime artifacts
 
 每次顶层 invocation 先运行 `graph-wiki artifacts-create --workflow wiki-ingest`，从 JSON
@@ -42,18 +50,17 @@ existing-first 归并。
 
 `optional_reads` 包含：owner `AGENTS.md`、taxonomy、index、manifest、active knowledge pack、writing
 profile；`setup_mode` 设为 `false`。`active_knowledge_pack`、`link_format` 和 `taxonomy` 是 resolved
-field/optional metadata 名称，不是配置键，绝不能放进 `requested_keys`。若 warnings 出现这些名称的
-`is not configured`，说明调用契约错误；修正参数并重新 resolve，不能带着错误 context 继续 ingest。
+field/optional metadata 名称，不是配置键，绝不能放进 `requested_keys`。
 
-从临时 artifacts directory 的 `wiki-context.json` 读取 top-level `write_mode`、`link_format` 和
-`optional_metadata.active_knowledge_pack`。开始 plan 前确认 active Knowledge Pack `status` 是 `matched`，并且包含
-完整 `knowledge_profile.contract`、`routing.rules`、`routing.prompt` 及 frozen hashes；缺失或 stale
-时停止并建议运行 `wiki-setup` repair。taxonomy 是可选 vault metadata：`_meta/taxonomy.md` 不存在时
-允许缺席，不能把它误报为缺少环境配置。使用同批生成的 `text-chunk-options.json` 传递 chunk
-options。
+从 `<artifacts-dir>/wiki-context.json` 读取 top-level `write_mode`、`link_format` 和
+`optional_metadata.active_knowledge_pack`。开始 plan 前确认 active Knowledge Pack `status` 是
+`matched` 并带 frozen hashes；缺失或 stale 时停止并建议运行 `wiki-setup` repair。
 
 轻量模式只执行 direct writes；若 resolved write mode 是 staged，停止并建议改用
-`wiki-folder-ingest`，不能把 staged artifact 记录为 complete document。
+`wiki-folder-ingest`。
+
+**不要**为了确认这些字段而逐个 `cat` 或 `python3 -c print(keys)`：字段名与位置就是上面写的这些，
+一次读取完整 JSON 即可。
 
 ## Plan ingest documents
 
@@ -71,37 +78,83 @@ graph-wiki text-document-plan "<source-root>" \
   --pretty
 ```
 
-若 console script 不在 PATH，使用 `python3 -m graph_wiki ...`。CLI 独占 discovery、UTF-8
-校验、当前 chunker 分片、stable document identity 和 manifest 去重。小文件必须产生一个
-document，大文件产生多个；计划只含 source path/hash、heading 和 line/byte range，不含正文。
+CLI 独占 discovery、UTF-8 校验、分片、stable document identity 和 manifest 去重。计划只含
+source path/hash、heading 和 line/byte range。下面命令的参数不要再用 `--help` 探测——本文已给全：
+
+- `text-document-read <plan> --document-id <id>`
+- `text-ingest-brief <plan> --document-id <id> --markdown <file> --output <file> --pretty`
+- `text-document-finalize <plan> --document-id <id> --created-page <path> --updated-page <path> [--lint] --output <file> --pretty`
+- `wiki-route-resolve --routing <context.json> --page-type <type> --slug <slug>`
+- `page-check <vault> --path <target> --content <file> --json`
 
 核对计划版本、vault、完整范围覆盖、document id 唯一性与 pending/unchanged 计数，并确认没有在
-vault 中产生 `_meta/ingest-jobs`、Packet 或 source-body artifact。
+vault 中产生 `_meta/ingest-jobs`、Packet 或 source-body artifact。`pending=0` 时直接报告 unchanged
+并结束，不要重复摄取。
 
-## Process documents
+## Brief each document
 
-对每个 pending document，父 Agent 按稳定计划顺序串行调用一次 `Task` subagent（推荐
-`subagent_type=general-purpose`），并等待其完成后再派发下一个。subagent prompt 必须直接调用
-内部 `/wiki-ingest-document` skill，并只包含 plan path、一个 `document_id` 和 frozen context
-path，例如：
+对每个 pending document，先取确定性 brief，再派发写作：
 
-```text
-/wiki-ingest-document {"plan_path":"<absolute document-plan.json>","document_id":"<document-id>","wiki_context_path":"<absolute wiki-context.json>"}
+```bash
+graph-wiki text-ingest-brief "<plan.json>" \
+  --document-id "<document-id>" \
+  --markdown "<artifacts-dir>/<document-id>-brief.md" \
+  --output "<artifacts-dir>/<document-id>-brief.json" \
+  --pretty
 ```
 
-每个 subagent 都是独立上下文，只收到一个 document binding；通过 `text-document-read` 读取唯一
-范围，把它作为完整独立文档处理。Subagents 不共享 source body 或模型上下文；Wiki writes 严格串行，
-避免相同 canonical page 的并发覆盖。subagent 返回 document id、页面变更、commit result path、
-warnings 和 status，父 Agent 将这些结果汇总为 session report artifact。不得使用 `claude -p`、
-shell worker 或嵌套 subagent；worker skill 本身也不得再派生 subagent。
+`<document-id>-brief.md` 已经包含：候选现有页（按共享词排序，带标题、摘要、小节）、declared page
+types 到路径的完整路由表、每个 category 一篇真实页面样例、受控 tag 词表，以及探索预算。
 
-Worker existing-first 归并并验证页面，更新 `index.md`、`log.md`、`hot.md`，最后调用
-`text-document-commit` 原子写 manifest。失败 worker 不写 document record，下次 invocation 自然
-重试。不要手工写 manifest，也不要因为 document 独立而机械创建一 document 一页面。
+**读这份 brief，不要再去 grep vault、不要 ls 目录、不要翻其他页面确认格式。** brief 未覆盖的内容
+才允许探索，上限 3 次 tool call。
+
+## Write pages
+
+父 Agent 按 brief 中候选页的结论决定「并入哪几页、新建哪几页」，然后**每页派发一次独立
+subagent**（`subagent_type=general-purpose`），prompt 只含 brief 路径、一个目标页面路径、
+document binding：
+
+```text
+/wiki-ingest-document {"brief_path":"<...>-brief.md","plan_path":"<absolute document-plan.json>","document_id":"<document-id>","wiki_context_path":"<absolute wiki-context.json>","target_page":"<vault-relative path>"}
+```
+
+页面之间没有依赖，可以并行派发；若宿主限制并行度则串行，不要放弃 subagent 改用一个长会话。
+每个 subagent 都是独立短上下文，只写自己那一页，**不更新 index.md / log.md / hot.md**，也不碰
+manifest。
+
+不得使用 `claude -p`、shell worker 或嵌套 subagent；worker skill 本身也不得再派生 subagent。
+若当前会话的 delegation depth 已耗尽而无法派发 subagent，允许 inline 逐页写，但必须仍然每页
+单独聚焦、并且只在 finalize 段结束时一次性提交。
+
+## Finalize
+
+所有页面写完后，**只调用一次** CLI 完成 special files 与 manifest：
+
+```bash
+graph-wiki text-document-finalize "<plan.json>" \
+  --document-id "<document-id>" \
+  --created-page "<vault-relative-page>" \
+  --updated-page "<vault-relative-page>" \
+  --lint \
+  --output "<artifacts-dir>/<document-id>-finalize.json" \
+  --pretty
+```
+
+该命令会：逐页重跑契约校验（失败即中止、不写 manifest）→ 重建 `index.md` 并保留已有条目原文 →
+幂等追加一条 `INGEST_DOCUMENT` 到 `log.md` → 刷新 `hot.md` 的 `updated` 与 Recent Activity →
+最后原子写 `.manifest.json`。
+
+**禁止**手工 edit `index.md`、`log.md`、`hot.md` 或 `.manifest.json`。`hot.md` 的 Active Threads 与
+Key Takeaways 是编辑判断，本命令不改写；需要更新它们时由父 Agent 单独 edit 那一段散文，不要用
+脚本拼。
+
+失败 worker 不写 document record，下次 invocation 自然重试。不要因为 document 独立而机械创建
+一 document 一页面。
 
 ## Report
 
-依据 `document-plan.json`、父 Agent 汇总的 session report 和 permanent manifest 报告 source/document
-总数、manifest skipped、complete、failed、created/updated pages 与失败 document ids。只有所有
-pending documents 均有 exact-binding complete record 才报告完成。事实一致后输出
+依据 `document-plan.json`、finalize 输出和 permanent manifest 报告 source/document 总数、
+manifest skipped、complete、failed、created/updated pages 与失败 document ids。只有所有 pending
+documents 均有 exact-binding complete record 才报告完成。事实一致后输出
 `<promise>done</promise>`。

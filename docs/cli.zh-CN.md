@@ -526,7 +526,9 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 | `text-chunk-read <source>` | 校验来源哈希，并物化恰好一个已规划的字节区间 |
 | `text-document-plan <source>` | 把所有受支持来源规范化为 manifest 支撑的 ingest document；小文件产出 1 个，大文件产出多个 |
 | `text-document-read <plan>` | 校验并物化恰好一个已规划的 ingest document |
-| `text-document-commit <plan>` | 把一个已验证的 ingest document 原子记入 `.manifest.json` |
+| `text-ingest-brief <plan>` | 为一个 document 解析候选现有页、路由、页面形态与标签词表（不调用模型） |
+| `text-document-finalize <plan>` | 校验产出页面，确定性更新 `index.md`/`log.md`/`hot.md`，最后提交该 document |
+| `text-document-commit <plan>` | 把一个已验证的 ingest document 原子记入 `.manifest.json`，不改动 special files |
 | `text-ingest-plan <source>` | 可恢复的 `wiki-folder-ingest`：创建或续跑一个仅含元数据的 text-ingest Job |
 | `text-ingest-status <job>` | 报告确定性的 source/unit 计数、下一个 unit 与当前完成状态 |
 | `text-ingest-extract <job>` | 用有界的隔离 `claude -p` worker 池处理符合条件的 Packet unit |
@@ -564,6 +566,11 @@ graph-wiki text-document-plan ~/research \
   --chunk-strategy adaptive_sections --strategy-options-file /tmp/chunk-options.json \
   --output /tmp/document-plan.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-...
+graph-wiki text-ingest-brief /tmp/document-plan.json --document-id doc-... \
+  --markdown /tmp/doc-brief.md --output /tmp/doc-brief.json --pretty
+graph-wiki text-document-finalize /tmp/document-plan.json \
+  --document-id doc-... --created-page concepts/example.md --lint \
+  --output /tmp/doc-finalize.json --pretty
 graph-wiki text-document-commit /tmp/document-plan.json \
   --document-id doc-... --created-page concepts/example.md --pretty
 
@@ -606,12 +613,18 @@ graph-wiki ast-extract ./src --pretty
 添加换行，并在来源在规划之后发生变化时失败。
 
 `text-document-plan` 是 `wiki-ingest` 的规划器。它对每个文件应用同一套确定性分块器，查询
-`.manifest.json`，并且只输出元数据。父 Agent 逐个处理待完成的 document：串行派发一个
-`general-purpose` subagent 去执行 `/wiki-ingest-document`；该 subagent 拥有全新上下文，写入被串行化。
-`text-document-read` 在返回某一个精确区间前会重新校验整个 Source File 的哈希，而
-`text-document-commit` 在原子记录完成前会重复该检查。因此失败的 subagent 不会留下 manifest 记录，
-下次运行会自然重试。轻量路径不创建 Job、unit 状态机、Packet、提取转储或持久 worker 目录，也不调用
-`claude -p`。
+`.manifest.json`，并且只输出元数据。轻量路径随后分三段执行。`text-ingest-brief` 回答写作 Agent
+本来要自己探索的问题：按与来源区间的共享词排序现有页面、给出各 declared page type 及其路由、
+每类一篇真实页面作为形态样例、当前标签词表，以及探索预算。`text-document-read` 在返回某一个精确
+区间前会重新校验整个 Source File 的哈希。
+
+随后父 Agent 按页派发 subagent 去执行 `/wiki-ingest-document`；每个 worker 只写自己那一页，
+不碰 special files 与 manifest。最后由 `text-document-finalize` 校验每个产出页面，重建 `index.md`
+并保持已有条目行逐字节不变，向 `log.md` 幂等追加一条 `INGEST_DOCUMENT`，只刷新 `hot.md` 的机械部分
+（`updated` 与一条 Recent Activity，不改写编辑性散文），最后写 `.manifest.json`。提交之前的失败不
+留下 manifest 记录，下次运行自然重试。需要自行管理 special files 的调用方仍可使用
+`text-document-commit`。轻量路径不创建 Job、unit 状态机、Packet、提取转储或持久 worker 目录，也不
+调用 `claude -p`。
 
 `text-ingest-*` 命令实现可恢复的 `wiki-folder-ingest` Job/Packet 路径。`text-ingest-extract` 动态
 填充一个有界 worker 池（默认 4，硬上限 32），原子地认领并完成 Packet unit，并通过隔离的

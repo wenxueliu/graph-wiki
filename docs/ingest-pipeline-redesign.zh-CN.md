@@ -6,8 +6,8 @@
 
 本文档仍然是可恢复 `wiki-folder-ingest` Job/Packet 流水线的契约。另一个不需要 workflow 的
 `wiki-ingest` skill 提供轻量替代方案：每个 Source File 都被规范化为一个或多个独立 document，每个
-document 由一个由父 Agent 派发的、全新上下文的 `general-purpose` subagent 按串行顺序处理，并直接提交
-到 `.manifest.json`。
+document 固定走三段——确定性 brief、每页一个全新 subagent、以及掌管 `index.md`、`log.md`、`hot.md`
+与 manifest 的确定性 finalize。
 
 实现对应关系：
 
@@ -15,11 +15,13 @@ document 由一个由父 Agent 派发的、全新上下文的 `general-purpose` 
 - 最小 Job 与 Packet 契约：`graph_wiki/ingest_pipeline.py`；
 - CLI 物化边界：`text-chunk-plan`、`text-chunk-read`、`text-chunk-strategies`；
 - 轻量 document 规范化：`text-document-plan`、`text-document-read`、`text-document-commit`；
+- 轻量写作前 brief：`text-ingest-brief`（`graph_wiki/ingest_brief.py`）；
+- 轻量确定性 finalize：`text-document-finalize`（`graph_wiki/finalize.py`）；
 - 可恢复 Job 生命周期：`text-ingest-plan`、`text-ingest-status`、`text-ingest-extract`、
   `text-ingest-report`、`text-ingest-packet-check`、`text-ingest-unit-advance`、
   `text-ingest-inline-check`、`text-ingest-inline-advance`；
 - 编排与提取：`wiki-folder-ingest` 与 `wiki-source-text`；
-- 轻量 document 派发：父 Agent 对 `wiki-ingest-document` 的 `Task` 调用；
+- 轻量 document 派发：父 Agent 按页向 `wiki-ingest-document` 派发 subagent；
 - 串行归并：`wiki-packet-integrate`。
 
 ## 1. 决策摘要
@@ -464,9 +466,13 @@ graph-wiki text-chunk-read <source> \
   --start-byte <N> --end-byte <N> --expect-hash sha256:<hex>
 graph-wiki text-chunk-strategies --pretty
 
-# 轻量 wiki-ingest 路径（无 Job，无 Packet）
+# 轻量 wiki-ingest 路径（无 Job，无 Packet）：brief -> write -> finalize
 graph-wiki text-document-plan <source>
 graph-wiki text-document-read <plan.json> --document-id <id>
+graph-wiki text-ingest-brief <plan.json> --document-id <id> \
+  --markdown <brief.md> --output <brief.json>
+graph-wiki text-document-finalize <plan.json> --document-id <id> \
+  --created-page <page> --updated-page <page> --lint
 graph-wiki text-document-commit <plan.json> --document-id <id>
 
 # 可恢复的 wiki-folder-ingest Job 生命周期

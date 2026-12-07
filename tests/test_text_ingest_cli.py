@@ -131,14 +131,14 @@ def test_recoverable_folder_workflow_and_lightweight_skill_coexist() -> None:
     assert "`optional_reads` 包含" in lightweight
     assert "active Knowledge Pack" in lightweight
     assert "绝不能放进 `requested_keys`" in lightweight
-    assert "`knowledge_profile.contract`" in lightweight
-    assert "`routing.rules`" in lightweight
-    assert "`routing.prompt`" in lightweight
-    assert "Task" in lightweight
+    assert "`optional_metadata.active_knowledge_pack`" in lightweight
+    assert "frozen hashes" in lightweight
+    assert "subagent" in lightweight
     assert "不得使用 `claude -p`" in lightweight
-    assert "text-document-commit" in lightweight
+    assert "text-document-finalize" in lightweight
+    assert "text-ingest-brief" in lightweight
     assert "不创建 Job、unit 状态机、Packet" in lightweight
-    assert "Wiki writes 严格串行" in lightweight
+    assert "禁止" in lightweight and "手工 edit `index.md`" in lightweight
     assert "wiki-folder-ingest" in lightweight
     assert not (ROOT / "workflows" / "wiki-ingest.yaml").exists()
     assert "WIKI_TEXT_CHUNK_TARGET_BYTES" in skill
@@ -152,10 +152,9 @@ def test_recoverable_folder_workflow_and_lightweight_skill_coexist() -> None:
         encoding="utf-8"
     )
     assert "status=matched" in document_worker
-    assert "Do not open" in document_worker
+    assert "Do not re-read the installed" in document_worker
     assert "Apply the Knowledge Profile" in document_worker
-    assert "Select a declared page type with the frozen routing prompt" in document_worker
-    assert "Expand the target with the frozen routing rules" in document_worker
+    assert "Route a new page deterministically" in document_worker
     assert "graph-wiki wiki-route-resolve" in document_worker
     assert '--routing "<wiki-context.json>"' in document_worker
     assert "never expand `routing.rules.routes` by hand" in document_worker

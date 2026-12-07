@@ -14,8 +14,10 @@ def test_lightweight_and_legacy_skills_have_clear_write_ownership():
 
     assert "Coordinator 永远不读取 source body" in folder
     assert "不创建 Job、unit 状态机、Packet" in lightweight
-    assert "text-document-commit" in document_worker
-    assert "Never edit the ingest-document manifest" in document_worker
+    assert "text-document-finalize" in lightweight
+    assert "text-document-finalize" in document_worker
+    assert "Do not touch `index.md`" not in document_worker
+    assert "Do **not** touch `index.md`" in document_worker
     assert "Do not modify `job.json` or any shared file" in worker
     assert "claude -p --dangerously-skip-permissions" in adapter
     assert "直接调用 `/wiki-source-text`" in adapter
@@ -62,11 +64,11 @@ def test_recoverable_and_lightweight_ingest_dispatch_differ_intentionally():
     assert "直接调用 `/wiki-source-text`" in coordinator
     assert "Job directory、一个 source_id 和当前 unit_id" in coordinator
     assert "worker 不得再派生 subagent" in coordinator
-    assert "串行调用一次 `Task` subagent" in lightweight
+    assert "每页派发一次独立" in lightweight
     assert "不得使用 `claude -p`" in lightweight
-    assert "`/wiki-ingest-document` skill" in lightweight
-    assert "一个 `document_id`" in lightweight
-    assert "Wiki writes 严格串行" in lightweight
+    assert "/wiki-ingest-document" in lightweight
+    assert '"document_id":"<document-id>"' in lightweight
+    assert "页面之间没有依赖，可以并行派发" in lightweight
 
 
 def test_page_writes_staging_and_cross_references_remain_integrated():
@@ -108,7 +110,7 @@ def test_source_and_document_completion_boundaries_coexist():
     assert "workflow: wiki-finalize-sources" in coordinator
     assert "workflow: wiki-finalize-sources" in stage_commit
     lightweight = (ROOT / ".skills" / "wiki-ingest" / "SKILL.md").read_text()
-    assert "text-document-commit" in lightweight
+    assert "text-document-finalize" in lightweight
     assert "wiki-finalize-sources" not in lightweight
     for field in ("content hash", "created", "updated", "live pages", "stats"):
         assert field in finalizer

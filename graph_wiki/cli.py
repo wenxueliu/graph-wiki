@@ -2211,6 +2211,51 @@ def cmd_text_document_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_text_ingest_brief(args: argparse.Namespace) -> int:
+    from graph_wiki.ingest_brief import build_brief, render_brief_markdown
+    from graph_wiki.ingest_pipeline import PipelineContractError
+
+    try:
+        brief = build_brief(
+            Path(args.plan), args.document_id,
+            candidate_limit=args.candidate_limit,
+            vocabulary_limit=args.vocabulary_limit,
+        )
+    except (OSError, ValueError, PipelineContractError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    markdown = render_brief_markdown(brief)
+    target = Path(args.markdown).expanduser().resolve() if args.markdown else None
+    if target is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(markdown, encoding="utf-8")
+    if args.output:
+        _emit_workflow_json(brief, pretty=args.pretty, output=args.output)
+    elif target is None:
+        sys.stdout.write(markdown)
+    else:
+        print(json.dumps({"markdown": str(target)}))
+    return 0
+
+
+def cmd_text_document_finalize(args: argparse.Namespace) -> int:
+    from graph_wiki.finalize import finalize_documents
+    from graph_wiki.ingest_pipeline import PipelineContractError
+
+    try:
+        result = finalize_documents(
+            Path(args.plan), args.document_id,
+            pages_created=args.created_page,
+            pages_updated=args.updated_page,
+            run_lint=args.lint,
+        )
+        _emit_workflow_json(result, pretty=args.pretty, output=args.output)
+    except (OSError, ValueError, PipelineContractError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_text_document_commit(args: argparse.Namespace) -> int:
     from graph_wiki.ingest_documents import commit_document
     from graph_wiki.ingest_pipeline import PipelineContractError
@@ -4161,6 +4206,40 @@ def build_parser() -> argparse.ArgumentParser:
     tdc.add_argument("--output", help="atomically write the JSON commit result")
     tdc.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     tdc.set_defaults(func=cmd_text_document_commit)
+
+    tib = sub.add_parser(
+        "text-ingest-brief",
+        help=(
+            "resolve existing-page candidates, routing, page shape and tag vocabulary "
+            "for one planned document (no model calls)"
+        ),
+    )
+    tib.add_argument("plan", help="document plan JSON")
+    tib.add_argument("--document-id", required=True, help="planned ingest document id")
+    tib.add_argument("--markdown", help="write the agent-facing Markdown brief here")
+    tib.add_argument("--candidate-limit", type=int, default=8,
+                     help="maximum existing-page candidates to rank (default: 8)")
+    tib.add_argument("--vocabulary-limit", type=int, default=40,
+                     help="maximum tags to report from the live vault (default: 40)")
+    tib.add_argument("--output", help="atomically write the JSON brief")
+    tib.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    tib.set_defaults(func=cmd_text_ingest_brief)
+
+    tdf = sub.add_parser(
+        "text-document-finalize",
+        help=(
+            "validate produced pages, update index/log/hot deterministically, "
+            "then commit the document to .manifest.json last"
+        ),
+    )
+    tdf.add_argument("plan", help="document plan JSON")
+    tdf.add_argument("--document-id", required=True, help="planned ingest document id")
+    tdf.add_argument("--created-page", action="append", default=[], metavar="PATH")
+    tdf.add_argument("--updated-page", action="append", default=[], metavar="PATH")
+    tdf.add_argument("--lint", action="store_true", help="run lint after committing")
+    tdf.add_argument("--output", help="atomically write the JSON finalize result")
+    tdf.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    tdf.set_defaults(func=cmd_text_document_finalize)
 
     tip = sub.add_parser(
         "text-ingest-plan",

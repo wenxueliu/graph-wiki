@@ -29,8 +29,8 @@ call them directly.
 | Skill | What it does | Slash command |
 |---|---|---|
 | `wiki-folder-ingest` | Recoverable text ingest: discover and plan local sources, inline-extract small documents, extract large documents into isolated Packets, and integrate them serially in source/unit order | `/wiki-folder-ingest` |
-| `wiki-ingest` | Lightweight text ingest: normalize each file into independent Ingest Documents and merge them directly in fresh sessions — no Job, no Packet, no `claude -p` | `/wiki-ingest` |
-| `wiki-ingest-document` | internal — integrate one planned Ingest Document and record completion in `.manifest.json` | — |
+| `wiki-ingest` | Lightweight text ingest in three stages: deterministic brief, one fresh subagent per page, deterministic finalize of `index.md`/`log.md`/`hot.md` plus the manifest — no Job, no Packet, no `claude -p` | `/wiki-ingest` |
+| `wiki-ingest-document` | internal — write or merge exactly one page for one Ingest Document; never touches special files or the manifest | — |
 | `wiki-source-text` | internal — extract one coordinator-assigned UTF-8 range into a validated Packet | — |
 | `wiki-packet-integrate` | internal — validate and serially integrate one Packet using the frozen Job context and page contract | — |
 | `wiki-capture` | Save the current conversation as a structured wiki note; `--quick` stages findings to `_raw/` in under 60 seconds | `/wiki-capture` |

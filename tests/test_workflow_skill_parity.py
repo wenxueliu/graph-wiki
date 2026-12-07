@@ -112,14 +112,16 @@ def test_lightweight_wiki_ingest_is_skill_only() -> None:
         "本 skill 不依赖 workflow",
         "artifacts-create --workflow wiki-ingest",
         "graph-wiki text-document-plan",
-        "Task",
+        "graph-wiki text-ingest-brief",
+        "graph-wiki text-document-finalize",
+        "subagent",
         "wiki-ingest-document",
-        "Wiki writes 严格串行",
-        "text-document-commit",
         "不创建 Job、unit 状态机、Packet",
         "<promise>done</promise>",
     ):
         assert behavior in skill
+    # The finalize stage owns special files; no stage may hand-edit them.
+    assert "禁止" in skill and "手工 edit `index.md`" in skill
 
 
 def test_curated_source_text_skill_is_an_isolated_worker_contract() -> None:

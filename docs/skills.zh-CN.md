@@ -28,8 +28,8 @@ agent 中，直接描述你的需求即可。
 | Skill | 作用 | Slash command |
 |---|---|---|
 | `wiki-folder-ingest` | 可恢复的文本摄取：发现并规划本地来源，小文档 inline 提取，大文档隔离生成 Packet，再按 source/unit 顺序串行归并 | `/wiki-folder-ingest` |
-| `wiki-ingest` | 轻量文本摄取：将每个文件统一规划为独立 ingest document，并在 fresh session 中直接归并——不创建 Job、Packet，也不调用 `claude -p` | `/wiki-ingest` |
-| `wiki-ingest-document` | internal — 归并一个已规划的 ingest document，并把完成状态写入 `.manifest.json` | — |
+| `wiki-ingest` | 三段式轻量文本摄取：确定性 brief、每页一个 fresh subagent、确定性 finalize（`index.md`/`log.md`/`hot.md` 加 manifest）——不创建 Job、Packet，也不调用 `claude -p` | `/wiki-ingest` |
+| `wiki-ingest-document` | internal — 为一个 ingest document 写入或归并恰好一个页面；不碰 special files 与 manifest | — |
 | `wiki-source-text` | internal — 由 coordinator 指定的一个 UTF-8 区段提取为已验证的 Packet | — |
 | `wiki-packet-integrate` | internal — 使用冻结的 Job context 与 page contract 验证并串行归并一个 Packet | — |
 | `wiki-capture` | 把当前对话保存为结构化的 wiki 笔记；`--quick` 会在 60 秒内把发现落到 `_raw/` | `/wiki-capture` |

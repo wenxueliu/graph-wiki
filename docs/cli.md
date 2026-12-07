@@ -546,7 +546,9 @@ Available for automation, scripting, and debugging. Skills call some of these in
 | `text-chunk-read <source>` | Verify the source hash and materialize exactly one planned byte range |
 | `text-document-plan <source>` | Normalize all supported sources into manifest-backed Ingest Documents; small files produce one, large files produce several |
 | `text-document-read <plan>` | Verify and materialize exactly one planned Ingest Document |
-| `text-document-commit <plan>` | Atomically record one validated Ingest Document in `.manifest.json` |
+| `text-ingest-brief <plan>` | Resolve existing-page candidates, routing, page shape, and tag vocabulary for one document (no model calls) |
+| `text-document-finalize <plan>` | Validate produced pages, update `index.md`/`log.md`/`hot.md` deterministically, then commit the document last |
+| `text-document-commit <plan>` | Atomically record one validated Ingest Document in `.manifest.json` without touching special files |
 | `text-ingest-plan <source>` | Recoverable `wiki-folder-ingest`: create or resume a metadata-only text-ingest Job |
 | `text-ingest-status <job>` | Report deterministic source/unit counts, next unit, and live completion state |
 | `text-ingest-extract <job>` | Run eligible Packet units through a bounded pool of isolated `claude -p` workers |
@@ -584,6 +586,11 @@ graph-wiki text-document-plan ~/research \
   --chunk-strategy adaptive_sections --strategy-options-file /tmp/chunk-options.json \
   --output /tmp/document-plan.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-...
+graph-wiki text-ingest-brief /tmp/document-plan.json --document-id doc-... \
+  --markdown /tmp/doc-brief.md --output /tmp/doc-brief.json --pretty
+graph-wiki text-document-finalize /tmp/document-plan.json \
+  --document-id doc-... --created-page concepts/example.md --lint \
+  --output /tmp/doc-finalize.json --pretty
 graph-wiki text-document-commit /tmp/document-plan.json \
   --document-id doc-... --created-page concepts/example.md --pretty
 
@@ -627,13 +634,22 @@ requires the explicit `--allow-unsafe-hard-budget` override. `text-chunk-read` w
 range without adding a newline and fails if the source changed after planning.
 
 `text-document-plan` is the `wiki-ingest` planner. It applies the same deterministic chunker to every
-file, consults `.manifest.json`, and emits only metadata. The parent Agent processes each pending
-document by serially dispatching one `general-purpose` subagent to `/wiki-ingest-document`; the
-subagent is a fresh context and writes are serialized. `text-document-read` revalidates the whole
-Source File hash before returning one exact range, while `text-document-commit` repeats that check
-before atomically recording completion. A failed subagent therefore has no manifest record and is
-retried on the next run. The lightweight path creates no Job, unit state machine, Packet, extraction
-dump, or durable worker directory, and does not invoke `claude -p`.
+file, consults `.manifest.json`, and emits only metadata. The lightweight path then runs three fixed
+stages. `text-ingest-brief` answers what the writing agent would otherwise explore: it ranks existing
+pages by shared terms with the source range, emits the declared page types with their resolved
+routes, gives one real page per category as the shape to imitate, reports the live tag vocabulary,
+and states an exploration budget. `text-document-read` revalidates the whole Source File hash before
+returning one exact range.
+
+The parent then dispatches one subagent per page to `/wiki-ingest-document`; each worker writes only
+its own page and never touches special files or the manifest. Finally `text-document-finalize`
+validates every produced page, rebuilds `index.md` while keeping existing entry lines byte-identical,
+appends one idempotent `INGEST_DOCUMENT` event to `log.md`, refreshes only the mechanical parts of
+`hot.md` (`updated` plus one Recent Activity bullet, never the editorial prose), and writes
+`.manifest.json` last. Failures before that commit leave no manifest record, so the next run retries
+the document. `text-document-commit` remains available for callers that manage special files
+themselves. The lightweight path creates no Job, unit state machine, Packet, extraction dump, or
+durable worker directory, and does not invoke `claude -p`.
 
 The `text-ingest-*` commands implement the recoverable `wiki-folder-ingest` Job/Packet path.
 `text-ingest-extract` dynamically fills a bounded worker pool (default 4, hard maximum 32), atomically

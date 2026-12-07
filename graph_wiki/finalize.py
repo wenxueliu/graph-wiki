@@ -1,0 +1,402 @@
+"""Deterministic finalization of one integrated ingest document.
+
+The tail of an ingest used to be hand-edited: an agent rewrote ``index.md``,
+appended a ``log.md`` event, bumped ``hot.md``, and only then committed the
+manifest. That work is mechanical, so it belongs in code:
+
+1. rebuild ``index.md`` from live pages, preserving the owner's existing entry
+   order and leaving unknown sections byte-identical;
+2. append exactly one idempotent ``log.md`` event, keyed by document id;
+3. refresh only the mechanical parts of ``hot.md`` — the ``updated`` field and
+   one Recent Activity bullet. Prose such as Active Threads and Key Takeaways
+   is editorial judgement and is never generated here;
+4. validate every produced page, then commit the manifest last.
+
+Nothing in this module calls a model. Every write is an atomic replacement.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from graph_wiki.ingest_documents import commit_document, load_document
+from graph_wiki.ingest_pipeline import PipelineContractError
+from graph_wiki.knowledge_pack import active_knowledge_pack, iter_content_pages
+from graph_wiki.validate import validate_text
+
+INDEX_LAST_UPDATED_RE = re.compile(
+    r"^\*This index is automatically maintained\. Last updated: .*?\*$", re.MULTILINE
+)
+HOT_UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
+SECTION_RE = re.compile(r"^## (.+)$", re.MULTILINE)
+INDEX_ENTRY_RE = re.compile(r"^- \[\[([^\]]+)\]\]")
+
+RECENT_ACTIVITY_HEADING = "## Recent Activity"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=path.parent)
+    try:
+        with open(fd, "w", encoding="utf-8") as stream:  # type: ignore[arg-type]
+            stream.write(text)
+            stream.flush()
+        Path(temporary).replace(path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _page_meta(vault: Path) -> dict[str, dict[str, str]]:
+    """Return ``{vault-relative path: {title, summary, slug, section}}``."""
+    meta: dict[str, dict[str, str]] = {}
+    for path in iter_content_pages(vault):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not text.startswith("---"):
+            continue
+        front = text[3:].split("\n---", 1)[0]
+        title = _front_scalar(front, "title") or path.stem
+        summary = _front_scalar(front, "summary")
+        relative = path.relative_to(vault).as_posix()
+        meta[relative] = {
+            "title": title,
+            "summary": summary,
+            "slug": path.stem,
+            "section": relative.split("/", 1)[0] if "/" in relative else "",
+        }
+    return meta
+
+
+def _front_scalar(front: str, key: str) -> str:
+    match = re.search(rf"^{re.escape(key)}:[ \t]*(.*)$", front, re.MULTILINE)
+    if not match:
+        return ""
+    value = match.group(1).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        value = value[1:-1]
+    return value
+
+
+def _section_title(section: str) -> str:
+    return section.replace("-", " ").replace("_", " ").title()
+
+
+def _index_line(entry: dict[str, str], *, link_format: str) -> str:
+    if link_format == "markdown":
+        label = f"[{entry['title']}]({entry['path']})"
+    else:
+        label = f"[[{entry['slug']}]]"
+    summary = entry.get("summary", "").strip()
+    if summary:
+        return f"- {label} — {summary}"
+    return f"- {label}"
+
+
+def render_index(
+    vault: Path,
+    *,
+    previous: str,
+    link_format: str = "wikilink",
+    timestamp: str | None = None,
+) -> str:
+    """Rebuild ``index.md`` from live pages, preserving prior entries verbatim.
+
+    An entry that already exists keeps its exact line, so owner-curated
+    summaries are never regenerated. New pages get a generated line; entries
+    whose page is gone are dropped. Section order and any owner-added section
+    survive byte-for-byte.
+    """
+    pack = active_knowledge_pack(vault, allow_uninitialized=True)
+    meta = _page_meta(vault)
+    live_by_slug = {entry["slug"]: relative for relative, entry in meta.items()}
+
+    # Preserve the existing skeleton: everything up to the first "## " heading,
+    # then one ordered block per section.
+    preamble = ""
+    sections: list[tuple[str, list[str]]] = []
+    if previous:
+        preamble_lines: list[str] = []
+        current: list[str] | None = None
+        current_title = ""
+        for line in previous.splitlines():
+            heading = SECTION_RE.match(line)
+            if heading:
+                if current is not None:
+                    sections.append((current_title, current))
+                current_title = heading.group(1)
+                current = []
+                continue
+            if current is None:
+                preamble_lines.append(line)
+            else:
+                current.append(line)
+        if current is not None:
+            sections.append((current_title, current))
+        preamble = "\n".join(preamble_lines).rstrip("\n")
+
+    covered: set[str] = set()
+    rebuilt: list[tuple[str, list[str]]] = []
+    for title, body in sections:
+        entries: list[str] = []
+        for line in body:
+            if not line.strip():
+                continue
+            match = INDEX_ENTRY_RE.match(line)
+            if match:
+                slug = match.group(1)
+                if slug in live_by_slug:
+                    entries.append(line)
+                    covered.add(live_by_slug[slug])
+                continue
+            entries.append(line)
+        rebuilt.append((title, entries))
+
+    # Append pages that are live but absent from the previous index.
+    order_titles = [title for title, _ in rebuilt]
+    known_titles = [title for title in (_section_title(cat) for cat in pack.categories)]
+    for relative, entry in sorted(meta.items()):
+        if relative in covered:
+            continue
+        title = _section_title(entry["section"]) if entry["section"] else "Other"
+        line = _index_line({**entry, "path": relative}, link_format=link_format)
+        if title in order_titles:
+            position = order_titles.index(title)
+            rebuilt[position][1].append(line)
+        else:
+            rebuilt.append((title, [line]))
+            order_titles.append(title)
+
+    if not rebuilt:
+        rebuilt = [(title, []) for title in known_titles]
+
+    stamp = timestamp or _timestamp()
+    updated_preamble = INDEX_LAST_UPDATED_RE.sub(
+        f"*This index is automatically maintained. Last updated: {stamp}*",
+        preamble,
+        count=1,
+    )
+    if updated_preamble == preamble and "automatically maintained" not in preamble:
+        updated_preamble = (
+            preamble + f"\n\n*This index is automatically maintained. Last updated: {stamp}*"
+        )
+
+    chunks = [updated_preamble.rstrip("\n")]
+    for title, entries in rebuilt:
+        body = "\n".join(entries).strip("\n")
+        chunks.append(f"## {title}\n\n{body}" if body else f"## {title}")
+    return "\n\n".join(chunks).rstrip("\n") + "\n"
+
+
+def append_log_event(
+    previous: str,
+    *,
+    document_id: str,
+    source_path: str,
+    created: list[str],
+    updated: list[str],
+    timestamp: str | None = None,
+) -> tuple[str, bool]:
+    """Append one ``INGEST_DOCUMENT`` event unless it is already recorded."""
+    if document_id in previous:
+        return previous, False
+    stamp = timestamp or _timestamp()
+    event = (
+        f'- [{stamp}] INGEST_DOCUMENT document_id="{document_id}" '
+        f'source="{source_path}" '
+        f'created="{",".join(created)}" updated="{",".join(updated)}"'
+    )
+    body = previous.rstrip("\n")
+    if not body:
+        body = "---\ntitle: Wiki Log\n---\n\n# Wiki Log"
+    return f"{body}\n{event}\n", True
+
+
+def refresh_hot(
+    previous: str,
+    *,
+    document_id: str,
+    page_count: int,
+    created: list[str],
+    timestamp: str | None = None,
+) -> tuple[str, bool]:
+    """Update ``updated`` and append one Recent Activity bullet.
+
+    Editorial sections (Active Threads, Key Takeaways, Flagged Contradictions)
+    are left exactly as they are.
+    """
+    stamp = timestamp or _timestamp()
+    if document_id in previous:
+        return previous, False
+    if not previous:
+        previous = (
+            "---\ntitle: Hot Cache\nupdated: \n---\n\n# Hot Cache\n\n"
+            "*A ~500-word semantic snapshot of recent activity.*\n\n"
+            f"{RECENT_ACTIVITY_HEADING}\n\n## Active Threads\n\n*None yet.*\n\n"
+            "## Key Takeaways\n\n*None yet.*\n\n## Flagged Contradictions\n\n*None yet.*\n"
+        )
+    text = HOT_UPDATED_RE.sub(f"updated: {stamp}", previous, count=1)
+    names = ", ".join(f"`{path}`" for path in created)
+    bullet = (
+        f"- [{stamp}] INGEST_DOCUMENT — document `{document_id}` produced "
+        f"{page_count} page(s)" + (f": {names}" if names else "")
+    )
+    marker = RECENT_ACTIVITY_HEADING
+    if marker not in text:
+        body = text.rstrip("\n")
+        return f"{body}\n\n{marker}\n\n{bullet}\n", True
+    head, rest = text.split(marker, 1)
+    rest_lines = rest.rstrip("\n").split("\n")
+    insert_at = len(rest_lines)
+    for index, line in enumerate(rest_lines):
+        if line.startswith("## "):
+            insert_at = index
+            break
+    tail = rest_lines[insert_at:]
+    head_lines = rest_lines[:insert_at]
+    while head_lines and not head_lines[0].strip():
+        head_lines.pop(0)
+    while head_lines and not head_lines[-1].strip():
+        head_lines.pop()
+    rebuilt = "\n".join([*head_lines, bullet])
+    if tail:
+        rebuilt += "\n\n" + "\n".join(tail).lstrip("\n")
+    return f"{head}{marker}\n\n{rebuilt.rstrip()}\n", True
+
+
+def finalize_documents(
+    plan_path: Path,
+    document_id: str,
+    *,
+    pages_created: list[str] | None = None,
+    pages_updated: list[str] | None = None,
+    run_lint: bool = False,
+    timestamp: str | None = None,
+) -> dict[str, Any]:
+    """Finalize one integrated ingest document and commit it last."""
+    plan, document = load_document(plan_path, document_id)
+    vault = Path(plan["vault_path"]).expanduser().resolve()
+    created = list(dict.fromkeys(pages_created or []))
+    updated = list(dict.fromkeys(pages_updated or []))
+    pages = list(dict.fromkeys(created + updated))
+
+    contract_failures: list[dict[str, str]] = []
+    for relative in pages:
+        target = (vault / relative).resolve()
+        try:
+            target.relative_to(vault)
+        except ValueError as exc:
+            raise PipelineContractError(f"page escapes the vault: {relative}") from exc
+        if not target.is_file():
+            raise PipelineContractError(f"page does not exist: {relative}")
+        report = validate_text(target.read_text(encoding="utf-8"), path=relative)
+        if not report.get("ok", False):
+            contract_failures.append({
+                "page": relative,
+                "missing": ",".join(report.get("missing", [])),
+                "error": str(report.get("error", "")),
+            })
+    if contract_failures:
+        raise PipelineContractError(
+            "pages failed contract validation: "
+            + json.dumps(contract_failures, ensure_ascii=False)
+        )
+
+    context = _context_link_format(vault)
+    stamp = timestamp or _timestamp()
+
+    index_path = vault / "index.md"
+    new_index = render_index(
+        vault, previous=_read(index_path), link_format=context, timestamp=stamp
+    )
+    old_index = _read(index_path)
+    if new_index != old_index:
+        _atomic_write(index_path, new_index)
+
+    log_path = vault / "log.md"
+    old_log = _read(log_path)
+    new_log, log_changed = append_log_event(
+        old_log,
+        document_id=document_id,
+        source_path=str(document["source_path"]),
+        created=created,
+        updated=updated,
+        timestamp=stamp,
+    )
+    if log_changed:
+        _atomic_write(log_path, new_log)
+
+    hot_path = vault / "hot.md"
+    old_hot = _read(hot_path)
+    new_hot, hot_changed = refresh_hot(
+        old_hot,
+        document_id=document_id,
+        page_count=len(pages),
+        created=created,
+        timestamp=stamp,
+    )
+    if hot_changed:
+        _atomic_write(hot_path, new_hot)
+
+    commit = commit_document(
+        plan_path,
+        document_id,
+        pages_created=created,
+        pages_updated=updated,
+    )
+
+    result: dict[str, Any] = {
+        "document_id": document_id,
+        "status": "complete",
+        "vault": str(vault),
+        "pages_created": created,
+        "pages_updated": updated,
+        "special_files": {
+            "index": "updated" if new_index != old_index else "unchanged",
+            "log": "appended" if log_changed else "unchanged",
+            "hot": "updated" if hot_changed else "unchanged",
+        },
+        "commit": commit,
+    }
+    if run_lint:
+        from graph_wiki.lint import lint_vault
+
+        report = lint_vault(vault)
+        findings = report.get("findings", {})
+        result["lint"] = {
+            "status": report.get("status"),
+            "failures": {
+                name: len(items)
+                for name, items in findings.items()
+                if items and name != "confidence_ledger_errors"
+            },
+        }
+    return result
+
+
+def _context_link_format(vault: Path) -> str:
+    snapshot = vault / "_meta" / "context" / "wiki-context.json"
+    try:
+        payload = json.loads(snapshot.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return "wikilink"
+    value = payload.get("link_format")
+    return value if value in {"wikilink", "markdown"} else "wikilink"
