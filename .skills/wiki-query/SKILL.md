@@ -262,9 +262,9 @@ query-answer.md + answer-validation.md
 
 #### 执行
 
-1. 只有 answer 已独立验证后，用 `graph-wiki query-id "<原始问题>"` 取得 query_id（必须与 query-context.md 一致；重试复用同一 id，不得重新生成），幂等追加一条：
-   `- [<UTC ISO8601>] QUERY query_id="<id>" query="<escaped>" result_pages=N mode=normal|index_only|filtered retrieval=live|pinned escalated=true|false`
-   pinned 模式追加 ` pack_id="<pack_id>" version=<N>`。query 内安全转义 `"`、`\` 与换行；追加前解析 log.md 中已有的 `query_id="..."` 字段，命中则跳过，不得用整行 grep 判断是否已写。
+1. 只有 answer 已独立验证后，用 `graph-wiki query-id "<原始问题>"` 取得 query_id（必须与 query-context.md 一致；重试复用同一 id，不得重新生成），再用确定性命令幂等追加，不要手写该行：
+   `graph-wiki log-append "<vault>" --event QUERY --field query_id="<id>" --field query="<原始问题>" --field result_pages=<N> --field mode=<normal|index_only|filtered> --field retrieval=<live|pinned> --field escalated=<true|false> --bare mode --bare retrieval --idempotency-key query_id`
+   pinned 模式追加 `--field pack_id="<pack_id>" --field version=<N>`。转义、时间戳与"是否已记录"全部由命令负责；禁止改用整行 grep 判断是否已写。
 
 2. 此 append 是唯一 vault write；禁止修改 pages、index、hot、_insights、manifest、QMD、pack 或 source project。
 

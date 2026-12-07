@@ -2211,6 +2211,36 @@ def cmd_text_document_read(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_log_append(args: argparse.Namespace) -> int:
+    from graph_wiki.event_fields import parse_pairs
+    from graph_wiki.log_append import LogError, append_event
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        fields = parse_pairs(args.field)
+        bare = frozenset(args.bare or [])
+        unknown = bare - set(fields)
+        if unknown:
+            raise LogError(f"--bare names fields the event does not set: {sorted(unknown)}")
+        result = append_event(
+            vault / "log.md",
+            args.event,
+            fields,
+            idempotency_key=args.idempotency_key,
+            bare_fields=bare,
+        )
+    except (OSError, ValueError, LogError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(f"{result['status']}: {result['line']}")
+    return 0
+
+
 def cmd_text_ingest_brief(args: argparse.Namespace) -> int:
     from graph_wiki.ingest_brief import build_brief, render_brief_markdown
     from graph_wiki.ingest_pipeline import PipelineContractError
@@ -4206,6 +4236,25 @@ def build_parser() -> argparse.ArgumentParser:
     tdc.add_argument("--output", help="atomically write the JSON commit result")
     tdc.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     tdc.set_defaults(func=cmd_text_document_commit)
+
+    lg = sub.add_parser(
+        "log-append",
+        help=(
+            "append one structured event to log.md, idempotently and atomically "
+            "(no model involved)"
+        ),
+    )
+    lg.add_argument("vault", nargs="?", help="vault path or @name")
+    lg.add_argument("--event", required=True,
+                    help="event name, for example CROSS_LINK or TAG_AUDIT")
+    lg.add_argument("--field", action="append", default=[], metavar="KEY=VALUE",
+                    help="one field; repeat for each. true/false and digits are typed")
+    lg.add_argument("--bare", action="append", default=[], metavar="KEY",
+                    help="render this field unquoted (for enums such as mode=normal)")
+    lg.add_argument("--idempotency-key", metavar="KEY",
+                    help="skip the append when an event already carries this field's value")
+    lg.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    lg.set_defaults(func=cmd_log_append)
 
     tib = sub.add_parser(
         "text-ingest-brief",

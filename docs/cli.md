@@ -546,6 +546,7 @@ Available for automation, scripting, and debugging. Skills call some of these in
 | `text-chunk-read <source>` | Verify the source hash and materialize exactly one planned byte range |
 | `text-document-plan <source>` | Normalize all supported sources into manifest-backed Ingest Documents; small files produce one, large files produce several |
 | `text-document-read <plan>` | Verify and materialize exactly one planned Ingest Document |
+| `log-append <vault>` | Append one structured `log.md` event atomically and idempotently — no model involved |
 | `text-ingest-brief <plan>` | Resolve existing-page candidates, routing, page shape, and tag vocabulary for one document (no model calls) |
 | `text-document-finalize <plan>` | Validate produced pages, update `index.md`/`log.md`/`hot.md` deterministically, then commit the document last |
 | `text-document-commit <plan>` | Atomically record one validated Ingest Document in `.manifest.json` without touching special files |
@@ -586,6 +587,10 @@ graph-wiki text-document-plan ~/research \
   --chunk-strategy adaptive_sections --strategy-options-file /tmp/chunk-options.json \
   --output /tmp/document-plan.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-...
+graph-wiki log-append ~/brain --event QUERY --field query_id="q-..." \
+  --field query="what changed" --field result_pages=3 \
+  --field mode=normal --field retrieval=live --field escalated=false \
+  --bare mode --bare retrieval --idempotency-key query_id
 graph-wiki text-ingest-brief /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-brief.md --output /tmp/doc-brief.json --pretty
 graph-wiki text-document-finalize /tmp/document-plan.json \
@@ -632,6 +637,15 @@ every planned unit. The default `adaptive_sections` strategy merges short adjace
 object and `--strategy-options-file` accepts the same object from a file. Raising the hard maximum
 requires the explicit `--allow-unsafe-hard-budget` override. `text-chunk-read` writes the exact
 range without adding a newline and fails if the source changed after planning.
+
+`log-append` is the single writer for structured `log.md` events. Every field is a fact the
+workflow already decided, so the command owns the timestamp, the quoting (numbers and booleans
+bare, strings quoted, quotes and newlines escaped into one physical line), and the duplicate
+check. `--bare` names enum fields that existing consumers such as `query-log-check` require
+unquoted. `--idempotency-key` skips the append when an event of the same name already carries
+that field's value, so a retry is a no-op rather than a second line; the match is scoped to one
+parsed line, so a key mentioned inside another event's free text cannot mask a real duplicate.
+Workflows call this instead of writing log lines by hand.
 
 `text-document-plan` is the `wiki-ingest` planner. It applies the same deterministic chunker to every
 file, consults `.manifest.json`, and emits only metadata. The lightweight path then runs three fixed

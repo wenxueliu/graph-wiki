@@ -220,7 +220,7 @@ cross-link-apply-report.md + misc pages + page-registry.json
 
 1. linking-context.md 为 mode=skipped 时，不写 log/hot、不刷新 QMD，写 cross-link-completion.md 记录 `skipped`、run_condition 与 evidence。
 2. 执行模式从实际 diff 重算 pages_scanned、links_added、typed_relations_written、pages_modified、orphans_remaining、misc_affinity_updated、promotion_candidates。
-3. 执行模式向 log.md 幂等追加带 stable run_id 的 CROSS_LINK；更新 hot.md Recent Activity，保留最近 3 次并更新 timestamp。
+3. 执行模式用确定性 CLI 幂等记录，不要手写 log 行：`graph-wiki log-append "<vault>" --event CROSS_LINK --field run_id="<run_id>" --field links_added=<N> --field typed_relations_written=<N> --field pages_modified=<N> --idempotency-key run_id`。时间戳、转义与"是否已记录"全部由该命令负责，重试同 run_id 返回 unchanged。更新 hot.md Recent Activity，保留最近 3 次并更新 timestamp。
 4. 有 live Markdown 修改且 QMD_WIKI_COLLECTION 配置时运行 `${QMD_CLI:-qmd} update`，需要时 embed，并用 ls/get 验证；unset/unavailable/error 单独报告，不回滚 vault。
 5. 写 cross-link-completion.md，若有 snapshot SHA 列出其值与安全回退说明；所有事实与磁盘一致后输出 <promise>done</promise>。
 

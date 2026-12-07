@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from graph_wiki.ingest_documents import commit_document, load_document
+from graph_wiki.log_append import LogError, parse_fields, render_event
 from graph_wiki.ingest_pipeline import PipelineContractError
 from graph_wiki.knowledge_pack import active_knowledge_pack, iter_content_pages
 from graph_wiki.validate import validate_text
@@ -215,19 +216,42 @@ def append_log_event(
     updated: list[str],
     timestamp: str | None = None,
 ) -> tuple[str, bool]:
-    """Append one ``INGEST_DOCUMENT`` event unless it is already recorded."""
-    if document_id in previous:
+    """Append one ``INGEST_DOCUMENT`` event unless it is already recorded.
+
+    Delegates rendering and escaping to :mod:`graph_wiki.log_append`, so ingest
+    and the standalone ``log-append`` command cannot drift apart. Only the
+    already-read text is handled here, which keeps the caller's atomic write in
+    charge of the vault.
+    """
+    if _document_recorded(previous, document_id):
         return previous, False
-    stamp = timestamp or _timestamp()
-    event = (
-        f'- [{stamp}] INGEST_DOCUMENT document_id="{document_id}" '
-        f'source="{source_path}" '
-        f'created="{",".join(created)}" updated="{",".join(updated)}"'
+    line = render_event(
+        "INGEST_DOCUMENT",
+        {
+            "document_id": document_id,
+            "source": source_path,
+            "created": ",".join(created),
+            "updated": ",".join(updated),
+        },
+        timestamp=timestamp or _timestamp(),
     )
     body = previous.rstrip("\n")
     if not body:
         body = "---\ntitle: Wiki Log\n---\n\n# Wiki Log"
-    return f"{body}\n{event}\n", True
+    return f"{body}\n{line}\n", True
+
+
+def _document_recorded(previous: str, document_id: str) -> bool:
+    """True when an INGEST_DOCUMENT line already names this document."""
+    for line in previous.splitlines():
+        if "INGEST_DOCUMENT" not in line:
+            continue
+        try:
+            if parse_fields(line).get("document_id") == document_id:
+                return True
+        except LogError:
+            continue
+    return False
 
 
 def refresh_hot(

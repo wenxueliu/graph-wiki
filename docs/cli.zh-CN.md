@@ -526,6 +526,7 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 | `text-chunk-read <source>` | 校验来源哈希，并物化恰好一个已规划的字节区间 |
 | `text-document-plan <source>` | 把所有受支持来源规范化为 manifest 支撑的 ingest document；小文件产出 1 个，大文件产出多个 |
 | `text-document-read <plan>` | 校验并物化恰好一个已规划的 ingest document |
+| `log-append <vault>` | 原子、幂等地向 `log.md` 追加一条结构化事件——不涉及任何模型 |
 | `text-ingest-brief <plan>` | 为一个 document 解析候选现有页、路由、页面形态与标签词表（不调用模型） |
 | `text-document-finalize <plan>` | 校验产出页面，确定性更新 `index.md`/`log.md`/`hot.md`，最后提交该 document |
 | `text-document-commit <plan>` | 把一个已验证的 ingest document 原子记入 `.manifest.json`，不改动 special files |
@@ -566,6 +567,10 @@ graph-wiki text-document-plan ~/research \
   --chunk-strategy adaptive_sections --strategy-options-file /tmp/chunk-options.json \
   --output /tmp/document-plan.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-...
+graph-wiki log-append ~/brain --event QUERY --field query_id="q-..." \
+  --field query="what changed" --field result_pages=3 \
+  --field mode=normal --field retrieval=live --field escalated=false \
+  --bare mode --bare retrieval --idempotency-key query_id
 graph-wiki text-ingest-brief /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-brief.md --output /tmp/doc-brief.json --pretty
 graph-wiki text-document-finalize /tmp/document-plan.json \
@@ -611,6 +616,13 @@ graph-wiki ast-extract ./src --pretty
 `--strategy-options` 接受内联 JSON 对象，`--strategy-options-file` 接受同一对象来自文件。要突破硬
 上限，必须显式使用 `--allow-unsafe-hard-budget` 覆盖。`text-chunk-read` 会原样写出该区间、不额外
 添加换行，并在来源在规划之后发生变化时失败。
+
+`log-append` 是结构化 `log.md` 事件的唯一写入者。每个字段都是 workflow 已经确定的事实，因此时间戳、
+引号规则（数字与布尔不加引号、字符串加引号、引号与换行被转义以保证一条事件占一行）以及重复检查都由
+该命令负责。`--bare` 用来点名 `query-log-check` 这类既有消费方要求不加引号的枚举字段。
+`--idempotency-key` 在同一事件已带有该字段值时跳过追加，因此重试是 no-op 而不是第二行；匹配限定在
+解析后的单行内，所以别的自由文本里出现的同名字段不会掩盖真正的重复。workflow 应调用它，而不是手写
+log 行。
 
 `text-document-plan` 是 `wiki-ingest` 的规划器。它对每个文件应用同一套确定性分块器，查询
 `.manifest.json`，并且只输出元数据。轻量路径随后分三段执行。`text-ingest-brief` 回答写作 Agent

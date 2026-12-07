@@ -247,7 +247,7 @@ impl-validation.md（结构化 verdict，必须无 FAIL）
 
 #### 执行
 
-1. impl-validator 无 FAIL 后，向 log.md 幂等追加一条带 cycle_id 的 parseable `DAILY-UPDATE fresh=N stale=N missing=N index_added=N hot_refreshed=true|false`；重试时同 cycle_id 只保留一条。
+1. impl-validator 无 FAIL 后，用确定性 CLI 幂等记录，不要手写 log 行：`graph-wiki log-append "<vault>" --event DAILY-UPDATE --field cycle_id="<cycle_id>" --field fresh=<N> --field stale=<N> --field missing=<N> --field index_added=<N> --field hot_refreshed=<true|false> --idempotency-key cycle_id`。重试同 cycle_id 返回 unchanged，时间戳与转义由命令负责。
 2. 若本 workflow 写过 vault Markdown 且 QMD_WIKI_COLLECTION 配置、CLI 可用，则运行 `${QMD_CLI:-qmd} update`；只在提示 vectors stale/missing 时 embed，再 qmd ls/get 验证。未配置/不可用/失败按 daily-update 标准状态报告，QMD 失败不回滚 vault。
 3. 写 daily-update-completion.md：source counts、index total/added/removed/updated、hot refreshed/up-to-date、state paths、quality delta status/new/resolved/review overdue、impl verdict、stale paths及对应 wiki-history-ingest/wiki-folder-ingest 建议、QMD 状态。
 4. 本 workflow 不 ingest stale sources，不更新 permanent manifest，不安装 cron/notification；安装请使用 `wiki/daily-update-setup`。

@@ -208,7 +208,7 @@ approved-tag-plan.json + 最新 pages/taxonomy
 
 #### 执行
 
-1. 根据 mode 向 log.md 幂等写 TAG_AUDIT 或 TAG_NORMALIZE，带 plan_id、tags_normalized/unknown/pages_modified/new_tags_added；重试不得重复。
+1. 根据 mode 用确定性 CLI 幂等记录，不要手写 log 行：`graph-wiki log-append "<vault>" --event TAG_AUDIT|TAG_NORMALIZE --field plan_id="<plan_id>" --field tags_normalized=<N> --field tags_unknown=<N> --field pages_modified=<N> --field new_tags_added=<N> --idempotency-key plan_id`。重试同 plan_id 返回 unchanged，时间戳与转义由命令负责。
 2. 有 live page/taxonomy 修改时更新 hot.md Recent Activity，保留最近 3 次并更新 frontmatter timestamp；纯 audit 只记录 audit log，不虚报 normalization。
 3. 仅有 live Markdown 写入且 QMD_WIKI_COLLECTION 已配置时运行 `${QMD_CLI:-qmd} update`，需要时 embed，并以 ls/get 验证；unset/unavailable/error 分别记录且不回滚 Markdown。
 4. 写 tag-taxonomy-completion.md，事实匹配实际 diff、tracking 和 QMD。完成后输出 <promise>done</promise>。
