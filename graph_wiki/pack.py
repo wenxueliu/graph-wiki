@@ -38,7 +38,11 @@ PACK_FORMAT = 1
 DEFAULT_CHANNEL = "release"
 DEFAULT_MAX_AGE_DAYS = 90
 POLICY_FILE = Path("_meta") / "pack-policy.json"
-STATE_FILES = ("index.md", "hot.md", ".manifest.json")
+# Recorded in the pack manifest for traceability. `hot.md` is deliberately
+# excluded: it is a human-facing cache that every ingest rewrites, so hashing it
+# would change the recorded state on every write without changing what the pack
+# actually contains. Pack identity comes from the inventory, not from these.
+STATE_FILES = ("index.md", ".manifest.json")
 _SHA_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 

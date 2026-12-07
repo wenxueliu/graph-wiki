@@ -8,7 +8,10 @@ This document remains the contract for the recoverable `wiki-folder-ingest` Job/
 The separate, workflow-free `wiki-ingest` skill provides the lightweight alternative: every Source
 File is normalized into one or more independent documents, and each document runs through three
 fixed stages — a deterministic brief, one fresh subagent per page, and a deterministic
-finalization that owns `index.md`, `log.md`, `hot.md`, and the manifest.
+finalization that owns `index.md`, `log.md`, `hot.md`, and the manifest. Ingest only bumps the
+`updated` field of `hot.md`; `Recent Activity` is a bounded, curated view rebuilt by
+`daily-update` from `log.md`, because appending one bullet per ingest duplicated the log, grew
+without bound, and was never read back.
 
 Implementation mapping:
 

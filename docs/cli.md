@@ -638,6 +638,13 @@ object and `--strategy-options-file` accepts the same object from a file. Raisin
 requires the explicit `--allow-unsafe-hard-budget` override. `text-chunk-read` writes the exact
 range without adding a newline and fails if the source changed after planning.
 
+`log-append` is the single writer for structured `log.md` events. `log.md` keeps only the current
+month: when an append crosses into a new month the finished month moves verbatim to
+`_meta/log/<YYYY-MM>.md`, so appending stays proportional to the current month instead of the whole
+history. Rolling runs only on the crossing append, and the idempotency check searches archived
+months too, so an event recorded before a roll still counts as recorded. `query-log-check` scans
+`log.md` plus `_meta/log/*.md` and reports locators as `file:line`.
+
 `log-append` is the single writer for structured `log.md` events. Every field is a fact the
 workflow already decided, so the command owns the timestamp, the quoting (numbers and booleans
 bare, strings quoted, quotes and newlines escaped into one physical line), and the duplicate

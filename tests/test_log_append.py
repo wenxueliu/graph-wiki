@@ -106,13 +106,21 @@ def test_key_inside_another_events_text_does_not_suppress_append(tmp_path: Path)
     assert result["status"] == "appended"
 
 
-def test_append_preserves_existing_bytes(tmp_path: Path) -> None:
-    log = tmp_path / "log.md"
+def test_append_keeps_history_by_rolling_finished_months(tmp_path: Path) -> None:
+    vault = tmp_path
+    log = vault / "log.md"
     original = '---\ntitle: Wiki Log\n---\n\n# Wiki Log\n\n- [2020-01-01T00:00:00Z] INIT vault_path="/v"\n'
     log.write_text(original, encoding="utf-8")
+
     append_event(log, "QUERY", {"query_id": "q-1"}, timestamp="2026-12-07T00:00:00Z")
-    text = log.read_text(encoding="utf-8")
-    assert text.startswith(original.rstrip("\n") + "\n")
+
+    # The live log holds only the current month, so appends stay O(current month).
+    live = log.read_text(encoding="utf-8")
+    assert "q-1" in live
+    assert "2020-01-01" not in live
+    # History is preserved verbatim in the archive rather than dropped.
+    archived = (vault / "_meta" / "log" / "2020-01.md").read_text(encoding="utf-8")
+    assert '- [2020-01-01T00:00:00Z] INIT vault_path="/v"' in archived
 
 
 def test_parse_pair_typing() -> None:
@@ -158,3 +166,64 @@ def test_cli_log_append_is_idempotent(tmp_path: Path) -> None:
     assert first["status"] == "appended"
     assert second["status"] == "unchanged"
     assert (vault / "log.md").read_text(encoding="utf-8").count("run_id=") == 1
+
+
+def test_roll_archives_only_finished_months(tmp_path: Path) -> None:
+    log = tmp_path / "log.md"
+    for stamp, qid in [
+        ("2026-10-01T00:00:00Z", "q-oct"),
+        ("2026-11-01T00:00:00Z", "q-nov"),
+        ("2026-12-01T00:00:00Z", "q-dec"),
+    ]:
+        append_event(log, "QUERY", {"query_id": qid}, idempotency_key="query_id", timestamp=stamp)
+
+    live = log.read_text(encoding="utf-8")
+    assert "q-dec" in live
+    assert "q-nov" not in live and "q-oct" not in live
+    archive = tmp_path / "_meta" / "log"
+    assert sorted(p.name for p in archive.glob("*.md")) == ["2026-10.md", "2026-11.md"]
+    assert "q-nov" in (archive / "2026-11.md").read_text(encoding="utf-8")
+
+
+def test_rolling_does_not_resurrect_archived_events(tmp_path: Path) -> None:
+    log = tmp_path / "log.md"
+    append_event(log, "QUERY", {"query_id": "q-nov"}, idempotency_key="query_id",
+                 timestamp="2026-11-01T00:00:00Z")
+    append_event(log, "QUERY", {"query_id": "q-dec"}, idempotency_key="query_id",
+                 timestamp="2026-12-01T00:00:00Z")
+
+    repeat = append_event(log, "QUERY", {"query_id": "q-nov"},
+                          idempotency_key="query_id", timestamp="2026-12-02T00:00:00Z")
+    assert repeat["status"] == "unchanged"
+    assert "q-nov" not in log.read_text(encoding="utf-8")
+
+
+def test_roll_is_idempotent_on_retry(tmp_path: Path) -> None:
+    from graph_wiki.log_append import roll_finished_months
+
+    log = tmp_path / "log.md"
+    append_event(log, "QUERY", {"query_id": "q-nov"}, timestamp="2026-11-01T00:00:00Z")
+    first = roll_finished_months(tmp_path, current_month="2026-12")
+    second = roll_finished_months(tmp_path, current_month="2026-12")
+
+    assert first == ["2026-11"]
+    assert second == []
+    archived = (tmp_path / "_meta" / "log" / "2026-11.md").read_text(encoding="utf-8")
+    assert archived.count("q-nov") == 1
+
+
+def test_iter_log_files_returns_current_then_archives(tmp_path: Path) -> None:
+    from graph_wiki.log_append import iter_log_files
+
+    log = tmp_path / "log.md"
+    append_event(log, "QUERY", {"query_id": "q-nov"}, timestamp="2026-11-01T00:00:00Z")
+    append_event(log, "QUERY", {"query_id": "q-dec"}, timestamp="2026-12-01T00:00:00Z")
+
+    names = [p.name for p in iter_log_files(tmp_path)]
+    assert names == ["log.md", "2026-11.md"]
+
+
+def test_unknown_event_is_rejected_with_guidance():
+    with pytest.raises(LogError) as excinfo:
+        render_event("BOGUS_EVENT", {})
+    assert "KNOWN_EVENTS" in str(excinfo.value)

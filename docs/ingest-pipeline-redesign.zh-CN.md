@@ -7,6 +7,8 @@
 本文档仍然是可恢复 `wiki-folder-ingest` Job/Packet 流水线的契约。另一个不需要 workflow 的
 `wiki-ingest` skill 提供轻量替代方案：每个 Source File 都被规范化为一个或多个独立 document，每个
 document 固定走三段——确定性 brief、每页一个全新 subagent、以及掌管 `index.md`、`log.md`、`hot.md`
+（ingest 只更新 `hot.md` 的 `updated` 字段；`Recent Activity` 是有界的策展视图，由 `daily-update`
+从 `log.md` 重建，因为每次摄取追加一条既重复了 log、又无限增长，且从未被读回）
 与 manifest 的确定性 finalize。
 
 实现对应关系：

@@ -617,6 +617,11 @@ graph-wiki ast-extract ./src --pretty
 上限，必须显式使用 `--allow-unsafe-hard-budget` 覆盖。`text-chunk-read` 会原样写出该区间、不额外
 添加换行，并在来源在规划之后发生变化时失败。
 
+`log-append` 是结构化 `log.md` 事件的唯一写入者。`log.md` 只保留当月：当追加跨入新的月份时，已结束
+的月份原样移入 `_meta/log/<YYYY-MM>.md`，因此追加成本只与当月规模相关，而不随全部历史增长。滚动只在
+跨界那次追加时执行，且幂等检查会同时搜索归档月份，所以滚动之前记录过的事件仍算已记录。
+`query-log-check` 会扫描 `log.md` 与 `_meta/log/*.md`，定位信息以 `file:line` 报告。
+
 `log-append` 是结构化 `log.md` 事件的唯一写入者。每个字段都是 workflow 已经确定的事实，因此时间戳、
 引号规则（数字与布尔不加引号、字符串加引号、引号与换行被转义以保证一条事件占一行）以及重复检查都由
 该命令负责。`--bare` 用来点名 `query-log-check` 这类既有消费方要求不加引号的枚举字段。

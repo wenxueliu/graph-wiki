@@ -37,7 +37,6 @@ HOT_UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
 SECTION_RE = re.compile(r"^## (.+)$", re.MULTILINE)
 INDEX_ENTRY_RE = re.compile(r"^- \[\[([^\]]+)\]\]")
 
-RECENT_ACTIVITY_HEADING = "## Recent Activity"
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -257,53 +256,36 @@ def _document_recorded(previous: str, document_id: str) -> bool:
 def refresh_hot(
     previous: str,
     *,
-    document_id: str,
-    page_count: int,
-    created: list[str],
     timestamp: str | None = None,
 ) -> tuple[str, bool]:
-    """Update ``updated`` and append one Recent Activity bullet.
+    """Bump only the ``updated`` field of ``hot.md``.
+
+    Ingest deliberately does not append a Recent Activity bullet. That section
+    duplicated what ``log.md`` already records, was never read back by anything,
+    and grew without bound: measured at ~200 bytes per event, a busy vault would
+    carry megabytes of prose that only a human ever sees. ``daily-update``
+    rebuilds Recent Activity from ``log.md`` on its own schedule, which is the
+    right owner for a bounded, curated window.
 
     Editorial sections (Active Threads, Key Takeaways, Flagged Contradictions)
-    are left exactly as they are.
+    are always left exactly as they are.
     """
     stamp = timestamp or _timestamp()
-    if document_id in previous:
-        return previous, False
     if not previous:
-        previous = (
-            "---\ntitle: Hot Cache\nupdated: \n---\n\n# Hot Cache\n\n"
+        return (
+            "---\ntitle: Hot Cache\nupdated: " + stamp + "\n---\n\n# Hot Cache\n\n"
             "*A ~500-word semantic snapshot of recent activity.*\n\n"
-            f"{RECENT_ACTIVITY_HEADING}\n\n## Active Threads\n\n*None yet.*\n\n"
-            "## Key Takeaways\n\n*None yet.*\n\n## Flagged Contradictions\n\n*None yet.*\n"
+            "## Recent Activity\n\n*Rebuilt by daily-update from log.md.*\n\n"
+            "## Active Threads\n\n*None yet.*\n\n"
+            "## Key Takeaways\n\n*None yet.*\n\n"
+            "## Flagged Contradictions\n\n*None yet.*\n",
+            True,
         )
-    text = HOT_UPDATED_RE.sub(f"updated: {stamp}", previous, count=1)
-    names = ", ".join(f"`{path}`" for path in created)
-    bullet = (
-        f"- [{stamp}] INGEST_DOCUMENT — document `{document_id}` produced "
-        f"{page_count} page(s)" + (f": {names}" if names else "")
-    )
-    marker = RECENT_ACTIVITY_HEADING
-    if marker not in text:
-        body = text.rstrip("\n")
-        return f"{body}\n\n{marker}\n\n{bullet}\n", True
-    head, rest = text.split(marker, 1)
-    rest_lines = rest.rstrip("\n").split("\n")
-    insert_at = len(rest_lines)
-    for index, line in enumerate(rest_lines):
-        if line.startswith("## "):
-            insert_at = index
-            break
-    tail = rest_lines[insert_at:]
-    head_lines = rest_lines[:insert_at]
-    while head_lines and not head_lines[0].strip():
-        head_lines.pop(0)
-    while head_lines and not head_lines[-1].strip():
-        head_lines.pop()
-    rebuilt = "\n".join([*head_lines, bullet])
-    if tail:
-        rebuilt += "\n\n" + "\n".join(tail).lstrip("\n")
-    return f"{head}{marker}\n\n{rebuilt.rstrip()}\n", True
+    if not HOT_UPDATED_RE.search(previous):
+        body = previous.rstrip("\n")
+        return f"{body}\n\nupdated: {stamp}\n", True
+    updated = HOT_UPDATED_RE.sub(f"updated: {stamp}", previous, count=1)
+    return updated, updated != previous
 
 
 def finalize_documents(
@@ -370,13 +352,7 @@ def finalize_documents(
 
     hot_path = vault / "hot.md"
     old_hot = _read(hot_path)
-    new_hot, hot_changed = refresh_hot(
-        old_hot,
-        document_id=document_id,
-        page_count=len(pages),
-        created=created,
-        timestamp=stamp,
-    )
+    new_hot, hot_changed = refresh_hot(old_hot, timestamp=stamp)
     if hot_changed:
         _atomic_write(hot_path, new_hot)
 

@@ -71,12 +71,16 @@ def parse_query_line(line: str) -> dict[str, str] | None:
 
 
 def check_query_log(vault: str | Path, *, verify_ids: bool = False) -> dict[str, object]:
-    """Validate every ``QUERY`` line in ``<vault>/log.md``.
+    """Validate every ``QUERY`` line in ``<vault>/log.md`` and its archives.
 
     Format and uniqueness are always checked. ``verify_ids`` additionally recomputes
     each id from its question, which flags lines written with a drifting id scheme.
+
+    Finished months live in ``_meta/log/<YYYY-MM>.md``; they are scanned too so a
+    query_id duplicated across a roll is still detected.
     """
-    path = Path(vault) / "log.md"
+    vault = Path(vault)
+    path = vault / "log.md"
     errors: list[dict[str, object]] = []
     warnings: list[dict[str, object]] = []
     entries: list[dict[str, object]] = []
@@ -90,13 +94,23 @@ def check_query_log(vault: str | Path, *, verify_ids: bool = False) -> dict[str,
             "warnings": [],
         }
 
+    from graph_wiki.log_append import iter_log_files
+
     seen: dict[str, int] = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if " QUERY " not in line:
-            continue
+    scanned: list[dict[str, object]] = []
+    for source in iter_log_files(vault):
+        for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+            if " QUERY " not in line:
+                continue
+            scanned.append({"file": source.name, "line": number, "text": line})
+    for item in scanned:
+        source_name = str(item["file"])
+        number = int(item["line"])
+        line = str(item["text"])
+        locator = f"{source_name}:{number}"
         fields = parse_query_line(line)
         if fields is None:
-            errors.append({"line": number, "message": "malformed QUERY line"})
+            errors.append({"line": number, "message": f"malformed QUERY line in {locator}"})
             continue
         if fields["mode"] not in MODES:
             errors.append(
@@ -138,11 +152,11 @@ def check_query_log(vault: str | Path, *, verify_ids: bool = False) -> dict[str,
             errors.append(
                 {
                     "line": number,
-                    "message": f"duplicate query_id (first seen on line {first})",
+                    "message": f"duplicate query_id (first seen on {first})",
                 }
             )
         else:
-            seen[fields["query_id"]] = number
+            seen[fields["query_id"]] = locator
         entries.append(
             {
                 "line": number,

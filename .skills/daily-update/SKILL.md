@@ -141,7 +141,7 @@ daily-context.md + vault/index.md + live page frontmatter inventory
 #### 执行
 
 1. 读取 hot.md 的 `updated:`。若有效且距现在<=48h，保持 hot.md 字节不变；缺失、无效或>48h 才刷新。
-2. 刷新时只读取 10 个最近修改的 live knowledge pages，按 wiki-context.json 的 retrieval order 生成约 500 字 semantic snapshot；保持 `# Hot Cache`、updated、Recent Activity、Active Threads、Key Takeaways、Flagged Contradictions，并保留最近 3 次 operations。不得把 staged 内容说成 live。
+2. 刷新时只读取 10 个最近修改的 live knowledge pages，按 wiki-context.json 的 retrieval order 生成约 500 字 semantic snapshot；保持 `# Hot Cache`、updated、Recent Activity、Active Threads、Key Takeaways、Flagged Contradictions，并保留最近 3 次 operations。不得把 staged 内容说成 live。Recent Activity 由本步骤从 `log.md` 与 `_meta/log/*.md` 重建为有界窗口（默认最近 20 条事件），因为 ingest 已不再向该段落追加，若在此不重建则该段落会停止更新。
 3. 用 source-freshness.json 的 stale_count 写 STATE_DIR：`.last_update`=当前 epoch、`.pending_delta`=非负 stale count、`.vault_path`=canonical vault。mkdir/write 使用安全 exact path 与 atomic replacement。
 4. `.last_update` 必须在写入完成时接近当前时间；state files 不混入其他 vault。写 hot-state-report.md，记录 hot age/refreshed、selected pages、state paths/values/timestamps。
 

@@ -144,35 +144,32 @@ def test_log_event_is_appended_once_per_document() -> None:
     assert twice == once
 
 
-def test_hot_refresh_touches_only_mechanical_parts() -> None:
+def test_hot_refresh_bumps_only_the_timestamp() -> None:
     hot = (
         "---\ntitle: Hot Cache\nupdated: 2020-01-01T00:00:00Z\n---\n\n# Hot Cache\n\n"
         "## Recent Activity\n\n- [2020-01-01T00:00:00Z] INIT — created\n\n"
         "## Active Threads\n\n- hand-written thread prose.\n\n"
         "## Key Takeaways\n\n- hand-written takeaway.\n"
     )
-    updated, changed = refresh_hot(
-        hot, document_id="doc-abc", page_count=2, created=[], timestamp="2026-12-07T00:00:00Z"
-    )
+    updated, changed = refresh_hot(hot, timestamp="2026-12-07T00:00:00Z")
     assert changed
     assert "updated: 2026-12-07T00:00:00Z" in updated
+    # Editorial prose and the existing activity history survive untouched.
     assert "- hand-written thread prose." in updated
     assert "- hand-written takeaway." in updated
-    assert navigator_order_ok(updated)
+    assert "- [2020-01-01T00:00:00Z] INIT — created" in updated
 
-    again, changed_again = refresh_hot(
-        updated, document_id="doc-abc", page_count=2, created=[], timestamp="2026-12-09T00:00:00Z"
-    )
-    assert changed_again is False
-    assert again == updated
+    # Ingest must not grow Recent Activity: that section is a bounded, curated
+    # view owned by daily-update, and duplicate bullets were never read back.
+    assert "INGEST_DOCUMENT" not in updated
 
 
-def navigator_order_ok(text: str) -> bool:
-    """The new bullet must land inside Recent Activity, before Active Threads."""
-    recent = text.index("## Recent Activity")
-    bullet = text.index("INGEST_DOCUMENT")
-    threads = text.index("## Active Threads")
-    return recent < bullet < threads
+def test_hot_refresh_is_idempotent_on_the_same_timestamp() -> None:
+    hot = "---\ntitle: Hot Cache\nupdated: 2020-01-01T00:00:00Z\n---\n\n# Hot Cache\n"
+    once, _ = refresh_hot(hot, timestamp="2026-12-07T00:00:00Z")
+    again, changed = refresh_hot(once, timestamp="2026-12-07T00:00:00Z")
+    assert changed is False
+    assert again == once
 
 
 def test_finalize_commits_manifest_last_and_validates_pages(tmp_path: Path) -> None:
