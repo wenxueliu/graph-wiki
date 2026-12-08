@@ -2,21 +2,31 @@ name: publish
 
 # Build and publish graph-wiki to PyPI when a version tag is pushed.
 #
-# Setup (one-time): on PyPI, add a Trusted Publisher for this repo with
-# workflow `publish.yml` and environment `pypi`. No API token needed — the
-# `id-token: write` permission below mints a short-lived OIDC credential.
+# Authentication: the `PYPI_API_TOKEN` repository secret (a PyPI API token
+# scoped to the graph-wiki-skills project) is used for uploads. PyPI Trusted
+# Publishing is intentionally NOT configured: the project was renamed from
+# obsidian-wiki, and an OIDC publisher registered under the old repository
+# name does not match this repo's claims (`invalid-publisher`).
 #
 # Release: commit the release changes, then tag and push
-#   git tag v0.2.1 && git push origin v0.2.1
+#   git tag v0.3.6 && git push origin v0.3.6
 # The version is derived from the tag by hatch-vcs; there is no static
 # `version` field in pyproject.toml.
+#
+# Backfill an existing tag (also the way to verify this workflow) from the
+# Actions UI → publish → Run workflow → tag: v0.3.5. Existing PyPI files are
+# skipped, and a missing GitHub Release is created.
 
 on:
   push:
     tags:
       - "v*"
-  # Allow a manual build (artifacts only, no publish) for verification.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, publish, and release (empty = build only)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -26,6 +36,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so hatch-vcs can resolve the version from the tag,
+          # including on a manual backfill run.
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
@@ -51,12 +66,11 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
-    # Only publish on a real tag push, not workflow_dispatch.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # Only publish for a real tag: a tag push, or an explicit backfill tag.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
     environment: pypi
     permissions:
-      id-token: write  # required for PyPI Trusted Publishing (OIDC)
-      contents: write  # required for creating GitHub Releases
+      contents: read
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -65,12 +79,35 @@ jobs:
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
           skip-existing: true
+
+  release:
+    # Deliberately independent of `publish`: a PyPI upload problem must never
+    # cost the GitHub Release. The tag is the source of truth for both.
+    needs: build
+    runs-on: ubuntu-latest
+    if: |
+      always() &&
+      needs.build.result == 'success' &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''))
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release create "${{ github.ref_name }}" dist/* \
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it untouched."
+            exit 0
+          fi
+          gh release create "$TAG" dist/* \
             --repo "${{ github.repository }}" \
-            --title "${{ github.ref_name }}" \
+            --title "$TAG" \
             --generate-notes
