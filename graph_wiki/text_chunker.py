@@ -945,6 +945,140 @@ def read_text_chunk(source: Path, unit: ChunkUnit) -> str:
         raise TextChunkError("chunk range does not fall on UTF-8 boundaries") from exc
 
 
+@dataclass(frozen=True)
+class SectionSpan:
+    """One heading and the byte range it governs, up to the next sibling."""
+
+    heading_path: tuple[str, ...]
+    level: int
+    start_byte: int
+    end_byte: int
+    start_line: int
+    end_line: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "heading_path": list(self.heading_path),
+            "level": self.level,
+            "start_byte": self.start_byte,
+            "end_byte": self.end_byte,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+        }
+
+
+def section_spans(source: Path) -> list[SectionSpan]:
+    """Return every ATX heading with the byte range it governs.
+
+    A span starts at its heading line and ends where the next heading of the
+    same or shallower level begins, so ``## A`` covers its own ``###``
+    subsections. Fenced code is skipped, so ``#`` inside a fence is not a
+    heading. This lets a caller read one section without computing offsets.
+    """
+    path = _validate_source(source)
+    if path.suffix.lower() not in {".md", ".markdown", ".mdx", ".txt", ".rst"}:
+        return []
+
+    headings: list[tuple[int, tuple[str, ...], int, int]] = []
+    levels: list[str] = []
+    fence_marker: str | None = None
+    offset = 0
+    line_no = 0
+    total = path.stat().st_size
+
+    with path.open("rb") as stream:
+        for raw in stream:
+            line_no += 1
+            text = _decode_line(raw, path, offset).rstrip("\r\n")
+            fence = _FENCE.match(text)
+            if fence_marker is not None:
+                if fence and fence.group(1)[0] == fence_marker[0] and len(fence.group(1)) >= len(fence_marker):
+                    fence_marker = None
+                offset += len(raw)
+                continue
+            if fence:
+                fence_marker = fence.group(1)
+                offset += len(raw)
+                continue
+            heading = _ATX_HEADING.match(text)
+            if heading:
+                level = len(heading.group(1))
+                title = heading.group(2).strip()
+                levels[level - 1 :] = [title]
+                headings.append((level, tuple(levels), offset, line_no))
+            offset += len(raw)
+
+    spans: list[SectionSpan] = []
+    for position, (level, heading_path, start_byte, start_line) in enumerate(headings):
+        end_byte = total
+        end_line = line_no
+        for later_level, _later_path, later_start, later_line in headings[position + 1 :]:
+            if later_level <= level:
+                end_byte = later_start
+                end_line = later_line - 1
+                break
+        spans.append(
+            SectionSpan(
+                heading_path=heading_path,
+                level=level,
+                start_byte=start_byte,
+                end_byte=end_byte,
+                start_line=start_line,
+                end_line=end_line,
+            )
+        )
+    return spans
+
+
+def find_section(source: Path, heading: str) -> SectionSpan:
+    """Resolve one section by exact title, full path, or unique suffix match."""
+    spans = section_spans(source)
+    wanted = heading.strip().strip("#").strip()
+    if not wanted:
+        raise TextChunkError("section selector is empty")
+
+    exact = [span for span in spans if span.heading_path[-1] == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        titles = " | ".join(" > ".join(span.heading_path) for span in exact)
+        raise TextChunkError(
+            f"heading {wanted!r} is ambiguous; qualify it with a parent: {titles}"
+        )
+
+    joined = [span for span in spans if " > ".join(span.heading_path) == wanted]
+    if len(joined) == 1:
+        return joined[0]
+
+    lowered = wanted.lower()
+    fuzzy = [
+        span for span in spans
+        if " > ".join(span.heading_path).lower().endswith(lowered)
+    ]
+    if len(fuzzy) == 1:
+        return fuzzy[0]
+    if not fuzzy:
+        available = " | ".join(" > ".join(span.heading_path) for span in spans) or "none"
+        raise TextChunkError(f"no heading matches {wanted!r}; available: {available}")
+    titles = " | ".join(" > ".join(span.heading_path) for span in fuzzy)
+    raise TextChunkError(f"heading {wanted!r} is ambiguous; candidates: {titles}")
+
+
+def read_section(source: Path, heading: str, *, expected_hash: str) -> str:
+    """Verify the source hash, then decode exactly one section."""
+    path = _validate_source(source)
+    span = find_section(path, heading)
+    unit = unit_for_range(
+        start_byte=span.start_byte,
+        end_byte=span.end_byte,
+        expected_hash=expected_hash,
+        start_line=span.start_line,
+        end_line=span.end_line,
+        allow_unsafe_hard_budget=True,
+    )
+    return read_text_chunk(path, unit)
+
+
 def unit_for_range(
     *, start_byte: int, end_byte: int, expected_hash: str,
     start_line: int = 1, end_line: int = 1,

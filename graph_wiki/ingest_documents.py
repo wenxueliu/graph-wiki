@@ -21,8 +21,11 @@ from graph_wiki.text_chunker import (
     CHUNKER_VERSION,
     ChunkUnit,
     TextChunkError,
+    find_section,
     plan_text_chunks,
+    read_section,
     read_text_chunk,
+    section_spans,
 )
 
 
@@ -201,6 +204,44 @@ def read_document(plan_path: Path, document_id: str) -> str:
     _plan, document = load_document(plan_path, document_id)
     unit = ChunkUnit.from_dict(document, source_hash=str(document["source_content_hash"]))
     return read_text_chunk(Path(document["source_path"]), unit)
+
+
+def read_document_outline(plan_path: Path, document_id: str) -> list[dict[str, Any]]:
+    """Return selectable sections for one planned document.
+
+    A writing worker needs the part of the source its page is about, not the
+    whole document. Resolution stays deterministic: the plan owns the source
+    binding and hash, and this function exposes the heading spans inside that
+    document's byte range so a worker can be handed a section selector instead
+    of re-reading the full text.
+    """
+    _plan, document = load_document(plan_path, document_id)
+    source = Path(document["source_path"])
+    start = int(document["start_byte"])
+    end = int(document["end_byte"])
+    spans = []
+    for span in section_spans(source):
+        if span.start_byte >= start and span.end_byte <= end:
+            spans.append(span.to_dict())
+    return spans
+
+
+def read_document_section(
+    plan_path: Path, document_id: str, heading: str
+) -> str:
+    """Read one named section of a planned document, hash-verified."""
+    _plan, document = load_document(plan_path, document_id)
+    source = Path(document["source_path"])
+    start = int(document["start_byte"])
+    end = int(document["end_byte"])
+    span = find_section(source, heading)
+    if span.start_byte < start or span.end_byte > end:
+        raise PipelineContractError(
+            f"section {heading!r} falls outside document {document_id}"
+        )
+    return read_section(
+        source, heading, expected_hash=str(document["source_content_hash"])
+    )
 
 
 def commit_document(

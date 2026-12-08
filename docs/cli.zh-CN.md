@@ -525,9 +525,10 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 | `text-chunk-strategies` | 列出内置、已注册与已安装的自定义分块策略 |
 | `text-chunk-read <source>` | 校验来源哈希，并物化恰好一个已规划的字节区间 |
 | `text-document-plan <source>` | 把所有受支持来源规范化为 manifest 支撑的 ingest document；小文件产出 1 个，大文件产出多个 |
-| `text-document-read <plan>` | 校验并物化恰好一个已规划的 ingest document |
+| `text-document-read <plan>` | 校验并物化一个已规划的 ingest document、它的一个具名 `--section`，或它的 `--outline` 可选章节列表 |
 | `log-append <vault>` | 原子、幂等地向 `log.md` 追加一条结构化事件——不涉及任何模型 |
 | `text-ingest-brief <plan>` | 为一个 document 解析候选现有页、路由、页面形态与标签词表（不调用模型） |
+| `text-ingest-outline <plan>` | 列出该 document 的叶子章节及其精确范围与已排序的现有页匹配，使决定页面集合无需通读全文（不调用模型） |
 | `text-document-finalize <plan>` | 校验产出页面，确定性更新 `index.md`/`log.md`/`hot.md`，最后提交该 document |
 | `text-document-commit <plan>` | 把一个已验证的 ingest document 原子记入 `.manifest.json`，不改动 special files |
 | `text-ingest-plan <source>` | 可恢复的 `wiki-folder-ingest`：创建或续跑一个仅含元数据的 text-ingest Job |
@@ -571,6 +572,10 @@ graph-wiki log-append ~/brain --event QUERY --field query_id="q-..." \
   --field query="what changed" --field result_pages=3 \
   --field mode=normal --field retrieval=live --field escalated=false \
   --bare mode --bare retrieval --idempotency-key query_id
+graph-wiki text-ingest-outline /tmp/document-plan.json --document-id doc-... \
+  --markdown /tmp/doc-outline.md --output /tmp/doc-outline.json --pretty
+graph-wiki text-document-read /tmp/document-plan.json --document-id doc-... \
+  --section "SOURCES > Read from where you left off"
 graph-wiki text-ingest-brief /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-brief.md --output /tmp/doc-brief.json --pretty
 graph-wiki text-document-finalize /tmp/document-plan.json \

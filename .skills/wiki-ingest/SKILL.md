@@ -81,7 +81,8 @@ graph-wiki text-document-plan "<source-root>" \
 CLI 独占 discovery、UTF-8 校验、分片、stable document identity 和 manifest 去重。计划只含
 source path/hash、heading 和 line/byte range。下面命令的参数不要再用 `--help` 探测——本文已给全：
 
-- `text-document-read <plan> --document-id <id>`
+- `text-document-read <plan> --document-id <id> [--section "<selector>" | --outline]`
+- `text-ingest-outline <plan> --document-id <id> --markdown <file> --output <file> --pretty`
 - `text-ingest-brief <plan> --document-id <id> --markdown <file> --output <file> --pretty`
 - `text-document-finalize <plan> --document-id <id> --created-page <path> --updated-page <path> [--lint] --output <file> --pretty`
 - `wiki-route-resolve --routing <context.json> --page-type <type> --slug <slug>`
@@ -91,9 +92,27 @@ source path/hash、heading 和 line/byte range。下面命令的参数不要再�
 vault 中产生 `_meta/ingest-jobs`、Packet 或 source-body artifact。`pending=0` 时直接报告 unchanged
 并结束，不要重复摄取。
 
+## Plan the page set from the outline
+
+不要为了决定「要写几页」而通读整篇正文。先取确定性 outline：
+
+```bash
+graph-wiki text-ingest-outline "<plan.json>" \
+  --document-id "<document-id>" \
+  --markdown "<artifacts-dir>/<document-id>-outline.md" \
+  --output "<artifacts-dir>/<document-id>-outline.json" \
+  --pretty
+```
+
+outline 列出**叶子章节**（不含子章节的章节）的标题路径、行/字节范围、大小，以及每节与现有页的
+排名匹配。容器章节不单列，因为它的正文本就包含子章节。
+
+它**不给页面数**——页面集合是编辑判断。你读完 outline 后自己决定「并入哪几页、新建哪几页」，并给
+每个保留的页面记下它对应的 chapter selector。
+
 ## Brief each document
 
-对每个 pending document，先取确定性 brief，再派发写作：
+对每个 pending document，再取确定性 brief，补齐页面形态与词表：
 
 ```bash
 graph-wiki text-ingest-brief "<plan.json>" \
@@ -116,8 +135,13 @@ subagent**（`subagent_type=general-purpose`），prompt 只含 brief 路径、�
 document binding：
 
 ```text
-/wiki-ingest-document {"brief_path":"<...>-brief.md","plan_path":"<absolute document-plan.json>","document_id":"<document-id>","wiki_context_path":"<absolute wiki-context.json>","target_page":"<vault-relative path>"}
+/wiki-ingest-document {"brief_path":"<...>-brief.md","plan_path":"<absolute document-plan.json>","document_id":"<document-id>","wiki_context_path":"<absolute wiki-context.json>","target_page":"<vault-relative path>","section":"<chapter selector>"}
 ```
+
+`section` 是该页面依据的章节选择器（outline 里的 `selector`）。worker 用
+`text-document-read --section "<section>"` 只读自己那一段，而不是整篇 document——这是把 worker
+输入从整篇压到单节、并让页面与其证据一一对应的关键。同一章节被多页引用时才共享。
+
 
 页面之间没有依赖，可以并行派发；若宿主限制并行度则串行，不要放弃 subagent 改用一个长会话。
 每个 subagent 都是独立短上下文，只写自己那一页，**不更新 index.md / log.md / hot.md**，也不碰

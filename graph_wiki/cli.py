@@ -2199,12 +2199,30 @@ def cmd_text_document_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_text_document_read(args: argparse.Namespace) -> int:
-    from graph_wiki.ingest_documents import read_document
+    from graph_wiki.ingest_documents import (
+        read_document,
+        read_document_outline,
+        read_document_section,
+    )
     from graph_wiki.ingest_pipeline import PipelineContractError
+    from graph_wiki.text_chunker import TextChunkError
 
+    plan = Path(args.plan)
     try:
-        content = read_document(Path(args.plan), args.document_id)
-    except (OSError, ValueError, PipelineContractError) as exc:
+        if args.outline:
+            outline = read_document_outline(plan, args.document_id)
+            payload = json.dumps(
+                {"document_id": args.document_id, "sections": outline},
+                ensure_ascii=False,
+                indent=2 if args.pretty else None,
+            )
+            print(payload)
+            return 0
+        if args.section:
+            content = read_document_section(plan, args.document_id, args.section)
+        else:
+            content = read_document(plan, args.document_id)
+    except (OSError, ValueError, PipelineContractError, TextChunkError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     sys.stdout.buffer.write(content.encode("utf-8"))
@@ -2261,6 +2279,32 @@ def cmd_text_ingest_brief(args: argparse.Namespace) -> int:
         target.write_text(markdown, encoding="utf-8")
     if args.output:
         _emit_workflow_json(brief, pretty=args.pretty, output=args.output)
+    elif target is None:
+        sys.stdout.write(markdown)
+    else:
+        print(json.dumps({"markdown": str(target)}))
+    return 0
+
+
+def cmd_text_ingest_outline(args: argparse.Namespace) -> int:
+    from graph_wiki.ingest_outline import build_outline, render_outline_markdown
+    from graph_wiki.ingest_pipeline import PipelineContractError
+
+    try:
+        outline = build_outline(
+            Path(args.plan), args.document_id,
+            candidate_limit=args.candidate_limit,
+        )
+    except (OSError, ValueError, PipelineContractError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    markdown = render_outline_markdown(outline)
+    target = Path(args.markdown).expanduser().resolve() if args.markdown else None
+    if target is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(markdown, encoding="utf-8")
+    if args.output:
+        _emit_workflow_json(outline, pretty=args.pretty, output=args.output)
     elif target is None:
         sys.stdout.write(markdown)
     else:
@@ -4219,10 +4263,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     tdr = sub.add_parser(
         "text-document-read",
-        help="verify and write exactly one ingest document from a document plan",
+        help=(
+            "verify and write exactly one ingest document, one named section of it, "
+            "or its selectable section outline"
+        ),
     )
     tdr.add_argument("plan", help="document plan JSON")
     tdr.add_argument("--document-id", required=True, help="planned ingest document id")
+    tdr.add_argument(
+        "--section",
+        metavar="HEADING",
+        help=(
+            "read only the named section (exact title, or 'Parent > Child' when "
+            "ambiguous); keeps a writing worker's input scoped to its own page"
+        ),
+    )
+    tdr.add_argument(
+        "--outline",
+        action="store_true",
+        help="list the sections of this document with their line/byte spans instead of text",
+    )
+    tdr.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     tdr.set_defaults(func=cmd_text_document_read)
 
     tdc = sub.add_parser(
@@ -4273,6 +4334,23 @@ def build_parser() -> argparse.ArgumentParser:
     tib.add_argument("--output", help="atomically write the JSON brief")
     tib.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     tib.set_defaults(func=cmd_text_ingest_brief)
+
+    tio = sub.add_parser(
+        "text-ingest-outline",
+        help=(
+            "list the leaf sections of one planned document with exact spans and "
+            "ranked existing-page matches (no model calls); use it instead of "
+            "reading the whole source to decide the page set"
+        ),
+    )
+    tio.add_argument("plan", help="document plan JSON")
+    tio.add_argument("--document-id", required=True, help="planned ingest document id")
+    tio.add_argument("--markdown", help="write the agent-facing Markdown outline here")
+    tio.add_argument("--candidate-limit", type=int, default=8,
+                     help="maximum existing-page candidates per section (default: 8)")
+    tio.add_argument("--output", help="atomically write the JSON outline")
+    tio.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    tio.set_defaults(func=cmd_text_ingest_outline)
 
     tdf = sub.add_parser(
         "text-document-finalize",

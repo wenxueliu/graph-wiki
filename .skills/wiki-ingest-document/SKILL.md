@@ -21,7 +21,9 @@ Require exactly:
 - one `document_id` from that plan;
 - an absolute frozen `wiki-context.json` path;
 - one target page decision from the parent — either `target_page` (an existing vault-relative page
-  to merge into) or an explicit instruction to create a new page with a declared page type.
+  to merge into) or an explicit instruction to create a new page with a declared page type;
+- a chapter `section` selector when the parent supplies one (the `selector` from
+  `text-ingest-outline`). A section-scoped worker reads only its own range.
 
 If the `target_page` is given and already exists, this is a merge. If it does not exist, treat it
 as a create and confirm the path was produced by `wiki-route-resolve`. This worker must not spawn
@@ -38,11 +40,16 @@ another worker or subagent.
 4. Read `optional_metadata.active_knowledge_pack` from the frozen context and require
    `status=matched` with frozen hashes. Do not re-read the installed `layout.json`, `profile.json`,
    `routing.json`, or `routing.md`.
-5. Materialize the exact document:
+5. Materialize the exact text:
 
    ```bash
-   graph-wiki text-document-read "<plan.json>" --document-id "<document-id>"
+   graph-wiki text-document-read "<plan.json>" --document-id "<document-id>" \
+     --section "<section>"
    ```
+
+   Omit `--section` only when the parent gave none; then the whole document is
+   the unit. A section-scoped read keeps your evidence bounded to the prose your
+   page is actually about, and makes the locator range unambiguous.
 
    A source hash or range mismatch is a hard failure: write nothing.
 
