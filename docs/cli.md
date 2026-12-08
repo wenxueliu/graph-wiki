@@ -307,6 +307,14 @@ Exit codes are `0` for `pass` (and `warn` without `--strict`) and `1` for `fail`
 `warn --strict`. The lightweight `wiki-ingest` path and the recoverable packet integration run
 this gate before live writes; see [Knowledge Quality](quality.md#write-time-gate).
 
+Comparing a planned page against every existing page is the expensive part, so the gate keeps a
+frontmatter-identity cache at `_meta/index/pages.json`, keyed by each page's `(mtime_ns, size)`.
+A page whose stat pair is unchanged is not re-read; a changed, added, or deleted page is. The
+cache is optional by construction: if it is missing, corrupt, written for another vault, or the
+vault is read-only, the gate silently falls back to scanning every page, so a damaged cache costs
+speed and never a different answer. `_meta/` is a system area, so the index is never itself
+counted as a content page.
+
 ## Validating pages and sources
 
 | Command | What it does |
@@ -664,10 +672,11 @@ Workflows call this instead of writing log lines by hand.
 `text-document-plan` is the `wiki-ingest` planner. It applies the same deterministic chunker to every
 file, consults `.manifest.json`, and emits only metadata. The lightweight path then runs three fixed
 stages. `text-ingest-brief` answers what the writing agent would otherwise explore: it ranks existing
-pages by shared terms with the source range, emits the declared page types with their resolved
-routes, gives one real page per category as the shape to imitate, reports the live tag vocabulary,
-and states an exploration budget. `text-document-read` revalidates the whole Source File hash before
-returning one exact range.
+pages by shared terms with the source range, emits the declared page types paired with both the
+`category:` value to write and the resolved route, gives one real page per page type — its actual
+frontmatter, not just its body — as the shape to imitate, reports the source-locator spelling the
+vault predominantly uses, reports the live tag vocabulary, and states an exploration budget.
+`text-document-read` revalidates the whole Source File hash before returning one exact range.
 
 The parent then dispatches one subagent per page to `/wiki-ingest-document`; each worker writes only
 its own page and never touches special files or the manifest. Finally `text-document-finalize`

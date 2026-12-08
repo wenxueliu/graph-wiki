@@ -29,6 +29,23 @@ from graph_wiki.page_check import identity_tokens
 CANDIDATE_LIMIT = 8
 VOCABULARY_LIMIT = 40
 BODY_EXCERPT_LINES = 12
+# Sub-keys a source locator may carry. Used only to report which convention the
+# vault already uses, never to reject a locator.
+LOCATOR_SUBKEYS = frozenset(
+    {
+        "source_path", "source", "document_id", "source_hash",
+        "heading_path", "line_range", "byte_range",
+        "start_line", "end_line", "start_byte", "end_byte",
+    }
+)
+# Canonical report order for a locator's keys, so a rendered convention reads
+# like the block a writer has to produce.
+LOCATOR_SUBKEYS_ORDER = (
+    "source_path", "source", "document_id", "source_hash",
+    "heading_path", "start_line", "end_line", "start_byte", "end_byte",
+    "line_range", "byte_range",
+)
+LOCATOR_CONVENTION_LIMIT = 3
 STOP_TOKENS = frozenset(
     {
         "the", "and", "for", "with", "that", "this", "from", "have", "has",
@@ -53,6 +70,8 @@ def _page_profile(path: Path, vault: Path) -> dict[str, Any]:
         "summary": frontmatter_scalar(front, "summary"),
         "category": frontmatter_scalar(front, "category"),
         "tags": frontmatter_tags(front),
+        "frontmatter": front.strip(),
+        "locator_keys": _locator_keys(front),
         "headings": [
             line.lstrip("#").strip()
             for line in body.splitlines()
@@ -62,6 +81,40 @@ def _page_profile(path: Path, vault: Path) -> dict[str, Any]:
             line for line in body.splitlines() if line.strip()
         )[:600],
     }
+
+
+def _locator_keys(front: str) -> list[str]:
+    """Return the source-locator sub-keys a page actually uses, in order.
+
+    The vault drifted between two spellings — a ``line_range``/``byte_range``
+    pair of strings and separate ``start_line``/``end_line``/``start_byte``/
+    ``end_byte`` integers — because nothing ever showed a writer the shape in
+    use. Reporting it lets the brief state one convention instead of leaving
+    each worker to invent its own.
+
+    Locator sub-keys appear both as list-item openers (``- source_path: ...``)
+    and as nested continuation lines (``start_line: 7``), so both shapes count.
+    Only the ``provenance`` block is read: it is the evidence list the page
+    contract defines, and a duplicated ``sources:`` header block must not vote
+    twice for whichever spelling it happens to use.
+    """
+    keys: list[str] = []
+    in_provenance = False
+    for line in front.splitlines():
+        if line.startswith("provenance:"):
+            in_provenance = True
+            continue
+        if in_provenance and line and not line.startswith((" ", "\t")):
+            break
+        if not in_provenance:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            stripped = stripped[2:].strip()
+        key = stripped.split(":", 1)[0].strip()
+        if key in LOCATOR_SUBKEYS and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def _score(source_tokens: set[str], page: dict[str, Any]) -> tuple[float, list[str]]:
@@ -114,6 +167,7 @@ def build_brief(
     routing = _routing(pack)
     tag_counts = Counter(tag for profile in profiles for tag in profile["tags"])
     category_counts = Counter(profile["category"] for profile in profiles if profile["category"])
+    locator_convention = _locator_convention(profiles)
 
     return {
         "brief_version": 1,
@@ -148,7 +202,13 @@ def build_brief(
                 for item in candidates
             ],
         },
-        "schema_example": _schema_example(pack.categories, profiles),
+        "schema_example": _schema_example(
+            pack.categories,
+            profiles,
+            tuple(locator_convention.get("keys") or ()),
+        ),
+        "page_types": _page_types(pack, profiles),
+        "locator_convention": locator_convention,
         "vocabulary": {
             "tags": [
                 {"tag": tag, "count": count}
@@ -169,6 +229,61 @@ def build_brief(
     }
 
 
+def _page_types(pack: Any, profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair each routable page type with the directory it lands in.
+
+    Routing keys are page types (``concept``); ``pack.categories`` are Layout
+    directory names (``concepts``). A writer that has only one of the two has
+    to guess the other, so resolve the pairs here once.
+    """
+    routes = _routing(pack).get("routes", {})
+    observed = Counter(
+        profile["category"] for profile in profiles if profile["category"]
+    )
+    pairs: list[dict[str, Any]] = []
+    for page_type in routes:
+        if page_type.startswith("project_") and page_type != "project_overview":
+            continue
+        pairs.append(
+            {
+                "page_type": page_type,
+                "target": routes[page_type],
+                "category_value": page_type,
+                "pages_in_vault": observed.get(page_type, 0),
+            }
+        )
+    return pairs
+
+
+def _locator_convention(profiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Report the source-locator spelling the vault predominantly uses.
+
+    Two spellings exist in the wild (``line_range``/``byte_range`` strings and
+    ``start_line``/``end_line``/``start_byte``/``end_byte`` integers). Reporting
+    the dominant one turns an implicit convention into an explicit instruction,
+    so parallel workers do not each invent a different shape.
+
+    Grouping is order-insensitive: key order is presentation, and voting on it
+    would split one convention into several and elect a rarer shape.
+    """
+    shapes = Counter(
+        frozenset(profile["locator_keys"]) for profile in profiles if profile["locator_keys"]
+    )
+    if not shapes:
+        return {"keys": [], "pages": 0, "examples": [], "conflicting_shapes": 0}
+    dominant, count = shapes.most_common(1)[0]
+    keys = [key for key in LOCATOR_SUBKEYS_ORDER if key in dominant]
+    examples = [
+        profile["path"] for profile in profiles if frozenset(profile["locator_keys"]) == dominant
+    ][:LOCATOR_CONVENTION_LIMIT]
+    return {
+        "keys": keys,
+        "pages": count,
+        "examples": examples,
+        "conflicting_shapes": len(shapes) - 1,
+    }
+
+
 def _routing(pack: Any) -> dict[str, Any]:
     rules = getattr(pack, "routing", None) or {}
     if not isinstance(rules, dict):
@@ -180,23 +295,67 @@ def _routing(pack: Any) -> dict[str, Any]:
     }
 
 
-def _schema_example(categories: list[str], profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pick a real page per category as the concrete shape to imitate."""
+def _schema_example(
+    categories: list[str],
+    profiles: list[dict[str, Any]],
+    conventional_keys: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Pick a real page per page type as the concrete shape to imitate.
+
+    ``categories`` are Layout directory names (``concepts``, ``references``);
+    a page's ``category`` frontmatter is the page-type name (``concept``,
+    ``reference``). Matching one against the other directly silently drops
+    every multi-word spelling except the ones where the two happen to be
+    identical (``synthesis``), so a writer is shown one sample shape instead
+    of one per type. Normalise both sides to a stem before comparing.
+
+    When ``conventional_keys`` is given, a page whose locator uses that shape
+    wins over an equally good match: the sample is the one place a writer
+    copies byte-for-byte, so it must not contradict the convention stated
+    above it.
+    """
     example: dict[str, Any] = {}
     for category in categories:
-        match = next(
-            (profile for profile in profiles if profile["category"] == category),
-            None,
-        )
-        if match is None:
+        stem = _category_stem(category)
+        matches = [
+            profile
+            for profile in profiles
+            if _category_stem(profile["category"]) == stem
+        ]
+        if not matches:
             continue
+        match = next(
+            (
+                profile
+                for profile in matches
+                if conventional_keys
+                and frozenset(profile["locator_keys"]) == frozenset(conventional_keys)
+            ),
+            matches[0],
+        )
         example[category] = {
             "path": match["path"],
             "title": match["title"],
             "tags": match["tags"],
+            "frontmatter": match["frontmatter"],
             "excerpt": match["excerpt"],
+            "locator_keys": match["locator_keys"],
         }
     return example
+
+
+def _category_stem(category: str) -> str:
+    """Normalise a directory name or page-type name to one comparable stem.
+
+    Only comparison matters, so the result need not be a real word: both sides
+    pass through the same rule, and ``synthesis`` reducing to ``synthesi`` is
+    still a match. The ``-ies`` case is the one that breaks a plain trailing-``s``
+    strip (``entities`` would become ``entitie`` and miss ``entity``).
+    """
+    value = (category or "").strip().casefold()
+    if value.endswith("ies") and len(value) > 3:
+        return value[:-3] + "y"
+    return value.removesuffix("s")
 
 
 def render_brief_markdown(brief: dict[str, Any]) -> str:
@@ -211,17 +370,33 @@ def render_brief_markdown(brief: dict[str, Any]) -> str:
         f"- pack: `{brief['knowledge_pack']['name']}`"
         f" — roots: {', '.join(f'`{root}`' for root in brief['knowledge_pack']['content_roots'])}",
         "",
-        "## Routing (declared page types)",
+        "## Routing (page type → path, and the `category:` value to write)",
         "",
+        "| page type | `category:` value | target path |",
+        "|---|---|---|",
     ]
     routes = brief["routing"].get("routes", {})
     if routes:
+        page_types = brief.get("page_types") or []
+        rendered_types = {item["page_type"] for item in page_types}
+        for item in page_types:
+            lines.append(
+                f"| `{item['page_type']}` | `{item['category_value']}` | "
+                f"`{item['target']}` |"
+            )
         for name, template in routes.items():
-            lines.append(f"- `{name}` → `{template}`")
+            if name not in rendered_types:
+                lines.append(f"| `{name}` | `{name}` | `{template}` |")
         lines.append("")
         lines.append(
             f"Fallback: `{brief['routing'].get('fallback')}`. "
             f"Placeholders: {', '.join(brief['routing'].get('allowed_placeholders', [])) or 'none'}."
+        )
+        lines.append("")
+        lines.append(
+            "The `category:` frontmatter value is the page type; the directory is the "
+            "plural Layout root. They are not interchangeable — never write "
+            "`category: concepts`."
         )
     else:
         lines.append("*No routing rules resolved.*")
@@ -248,12 +423,44 @@ def render_brief_markdown(brief: dict[str, Any]) -> str:
             lines.append(f"  - sections: {' · '.join(candidate['headings'])}")
 
     example = brief["schema_example"]
+    conventional = (brief.get("locator_convention") or {}).get("keys") or []
+    if conventional:
+        lines += [
+            "",
+            "## Source locator convention in this vault",
+            "",
+            "Write locators with these keys: "
+            + ", ".join(f"`{key}`" for key in conventional)
+            + f" — used by {brief['locator_convention']['pages']} page(s), e.g. "
+            + ", ".join(f"`{path}`" for path in brief["locator_convention"]["examples"])
+            + ".",
+            "",
+        ]
+        if brief["locator_convention"].get("conflicting_shapes"):
+            lines += [
+                "Older pages use a different spelling; follow the convention above for new "
+                "pages rather than copying whichever page you happened to open.",
+                "",
+            ]
     if example:
-        lines += ["", "## Page shape to imitate (one real page per category)", ""]
+        lines += [
+            "",
+            "## Page shape to imitate (one real page per type)",
+            "",
+            "The block below is the page's **actual frontmatter**, copied verbatim from a "
+            "live page — match its field order and nesting, then fill in your own values.",
+            "",
+        ]
         for category, sample in example.items():
             lines += [
                 f"### {category} — `{sample['path']}`",
                 f"title: {sample['title']}  |  tags: {', '.join(sample['tags']) or '—'}",
+                "",
+                "```yaml",
+                sample["frontmatter"].strip(),
+                "```",
+                "",
+                "Body opening:",
                 "",
                 "```markdown",
                 sample["excerpt"].strip(),

@@ -290,6 +290,12 @@ graph-wiki page-check --path concepts/rate-limiting.md --content /tmp/page.md --
 轻量 `wiki-ingest` 路径与可恢复的 packet 归并都会在 live 写入前执行该门禁；见
 [知识质量](quality.zh-CN.md#写入前门禁)。
 
+把拟定页面与每个现有页面比较是这个门禁里最贵的一步，因此它把 frontmatter 身份缓存到
+`_meta/index/pages.json`，以每页的 `(mtime_ns, size)` 为键。stat 对未变的页面不会重读；被修改、
+新增或删除的页面会重读。这个缓存本身就是可选的：缺失、损坏、由另一个 vault 写入，或 vault 只读时，
+门禁都会静默回退为全量扫描，所以缓存损坏只花时间，不会改变答案。`_meta/` 是系统区，因此索引本身
+永远不会被计为一个内容页。
+
 ## 校验页面与来源
 
 | 命令 | 作用 |
@@ -638,9 +644,10 @@ log 行。
 
 `text-document-plan` 是 `wiki-ingest` 的规划器。它对每个文件应用同一套确定性分块器，查询
 `.manifest.json`，并且只输出元数据。轻量路径随后分三段执行。`text-ingest-brief` 回答写作 Agent
-本来要自己探索的问题：按与来源区间的共享词排序现有页面、给出各 declared page type 及其路由、
-每类一篇真实页面作为形态样例、当前标签词表，以及探索预算。`text-document-read` 在返回某一个精确
-区间前会重新校验整个 Source File 的哈希。
+本来要自己探索的问题：按与来源区间的共享词排序现有页面、给出各 declared page type 及其应写入的
+`category:` 值与解析后的路由、按 page type 各给一篇真实页面（其真实 frontmatter，而非仅正文）作为
+形态样例、报告该 vault 主要使用的 source locator 写法、当前标签词表，以及探索预算。`text-document-read`
+在返回某一个精确区间前会重新校验整个 Source File 的哈希。
 
 随后父 Agent 按页派发 subagent 去执行 `/wiki-ingest-document`；每个 worker 只写自己那一页，
 不碰 special files 与 manifest。最后由 `text-document-finalize` 校验每个产出页面，重建 `index.md`

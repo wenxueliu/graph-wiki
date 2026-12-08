@@ -19,10 +19,10 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from graph_wiki import page_index
 from graph_wiki.knowledge_pack import (
     KNOWLEDGE_PACK_MARKER,
     active_knowledge_pack,
-    iter_content_pages,
 )
 from graph_wiki.validate import validate_text
 
@@ -223,6 +223,42 @@ def _similar_pages(
     return candidates[:SIMILAR_LIMIT]
 
 
+def _existing_identities(
+    vault: Path,
+    pack: Any,
+    *,
+    exclude: str,
+) -> list[dict[str, Any]]:
+    """Return the identity of every page the planned page could collide with.
+
+    Identities come from ``page_index``, which reuses a cached frontmatter parse
+    while the page's ``(mtime_ns, size)`` is unchanged and falls back to reading
+    the page otherwise. The resulting comparison is identical to scanning the
+    vault directly; the index only removes the repeated parse.
+
+    *exclude* is the vault-relative target path. Exclusion compares that string
+    directly rather than resolving every page: the uncached scan resolved each
+    page only to skip the target, and ``_path_problem`` has already confined
+    both sides to the vault.
+    """
+    excluded = Path(exclude).as_posix().removeprefix("./")
+    identities: list[dict[str, Any]] = []
+    for identity in page_index.iter_identities(vault, pack):
+        relative = identity["path"]
+        # String stem, not Path(...).stem: the index already hands back
+        # vault-relative POSIX paths, and building a Path here cost ~45 ms per
+        # call on a 2000-page vault.
+        stem = relative.rsplit("/", 1)[-1]
+        if stem.endswith(".md"):
+            stem = stem[:-3]
+        if stem in RESERVED_PAGE_STEMS:
+            continue
+        if relative == excluded:
+            continue
+        identities.append(identity)
+    return identities
+
+
 def check_page(
     vault: Path,
     *,
@@ -246,16 +282,7 @@ def check_page(
 
     existing: list[dict[str, Any]] = []
     if problem is None:
-        target_resolved = target_path.resolve()
-        for path in iter_content_pages(vault):
-            if path.stem in RESERVED_PAGE_STEMS:
-                continue
-            if path.resolve() == target_resolved:
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            identity = page_identity(text, fallback_title=path.stem)
-            identity["path"] = path.relative_to(vault).as_posix()
-            existing.append(identity)
+        existing = _existing_identities(vault, pack, exclude=relative)
 
     planned_title = normalise_identity(planned["title"])
     planned_aliases = [normalise_identity(alias) for alias in planned["aliases"] if normalise_identity(alias)]

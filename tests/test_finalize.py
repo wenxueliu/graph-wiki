@@ -238,3 +238,214 @@ def test_brief_ranks_overlapping_pages_and_exposes_routing(tmp_path: Path) -> No
     markdown = render_brief_markdown(brief)
     assert "## Existing pages to merge into" in markdown
     assert "concepts/agent-sandbox.md" in markdown
+
+
+def _grepped_page(
+    vault: Path,
+    directory: str,
+    name: str,
+    *,
+    title: str,
+    category: str,
+    locator_lines: list[str],
+) -> str:
+    """Write a page whose locator block is spelled exactly as given."""
+    locator = "\n".join(f"      {line}" for line in locator_lines)
+    target = vault / directory / f"{name}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"""---
+title: {title}
+category: {category}
+tags: [probe]
+sources:
+  - source_path: /tmp/probe.md
+    document_id: doc-probe
+    source_hash: sha256:00
+    heading_path: ["Probe"]
+    line_range: "1-10"
+    byte_range: "0-100"
+summary: A probe page for {category}.
+provenance:
+  extracted: 1.0
+  inferred: 0.0
+  ambiguous: 0.0
+  locators:
+    - source_path: /tmp/probe.md
+{locator}
+base_confidence: 0.6
+lifecycle: draft
+lifecycle_changed: 2026-12-07
+tier: supporting
+created: 2026-12-07
+updated: 2026-12-07
+---
+
+# {title}
+
+Body.
+""",
+        encoding="utf-8",
+    )
+    return f"{directory}/{name}.md"
+
+
+def _brief_for(tmp_path: Path, vault: Path) -> dict:
+    source = tmp_path / "source.md"
+    source.write_text("# Probe\n\nA probe source about sandbox isolation.\n", encoding="utf-8")
+    plan = plan_ingest_documents(source, vault)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    return build_brief(plan_path, plan["documents"][0]["document_id"])
+
+
+def test_brief_samples_one_page_per_declared_type(tmp_path: Path) -> None:
+    """A Layout root is plural; a page's ``category`` is the page type.
+
+    Comparing the two directly matched only ``synthesis``, so a writer was
+    shown one sample shape instead of one per type and invented the rest.
+    """
+    vault = _vault(tmp_path)
+    _page(vault, "alpha", title="Alpha", summary="A concept page.")
+    entity = vault / "entities" / "beta.md"
+    entity.parent.mkdir(parents=True)
+    entity.write_text(
+        (vault / "concepts" / "alpha.md").read_text(encoding="utf-8")
+        .replace("title: Alpha", "title: Beta")
+        .replace("category: concept", "category: entity"),
+        encoding="utf-8",
+    )
+    reference = vault / "references" / "gamma.md"
+    reference.parent.mkdir(parents=True)
+    reference.write_text(
+        (vault / "concepts" / "alpha.md").read_text(encoding="utf-8")
+        .replace("title: Alpha", "title: Gamma")
+        .replace("category: concept", "category: reference"),
+        encoding="utf-8",
+    )
+
+    brief = _brief_for(tmp_path, vault)
+
+    samples = brief["schema_example"]
+    assert "concepts" in samples
+    assert "entities" in samples, "plural root 'entities' must still match category 'entity'"
+    assert "references" in samples
+
+
+def test_brief_reports_the_locator_convention_vault_uses(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    _grepped_page(
+        vault, "concepts", "integer-range",
+        title="Integer Range",
+        category="concept",
+        locator_lines=["start_line: 1", "end_line: 2", "start_byte: 0", "end_byte: 9"],
+    )
+    _grepped_page(
+        vault, "concepts", "integer-range-two",
+        title="Integer Range Two",
+        category="concept",
+        locator_lines=["start_line: 3", "end_line: 4", "start_byte: 10", "end_byte: 19"],
+    )
+    _grepped_page(
+        vault, "concepts", "string-range",
+        title="String Range",
+        category="concept",
+        locator_lines=['line_range: "1-2"', 'byte_range: "0-9"'],
+    )
+
+    brief = _brief_for(tmp_path, vault)
+
+    convention = brief["locator_convention"]
+    assert "start_line" in convention["keys"]
+    assert "line_range" not in convention["keys"], "the dominant shape must win"
+    assert convention["conflicting_shapes"] == 1
+    assert "## Source locator convention in this vault" in render_brief_markdown(brief)
+
+
+def test_brief_sample_does_not_contradict_the_stated_convention(tmp_path: Path) -> None:
+    """The sample is copied verbatim, so it must use the convention above it."""
+    vault = _vault(tmp_path)
+    _grepped_page(
+        vault, "concepts", "old-style",
+        title="Old Style",
+        category="concept",
+        locator_lines=['line_range: "1-2"', 'byte_range: "0-9"'],
+    )
+    _grepped_page(
+        vault, "concepts", "new-style-a",
+        title="New Style A",
+        category="concept",
+        locator_lines=["start_line: 1", "end_line: 2", "start_byte: 0", "end_byte: 9"],
+    )
+    _grepped_page(
+        vault, "concepts", "new-style-b",
+        title="New Style B",
+        category="concept",
+        locator_lines=["start_line: 3", "end_line: 4", "start_byte: 10", "end_byte: 19"],
+    )
+
+    brief = _brief_for(tmp_path, vault)
+
+    conventional = frozenset(brief["locator_convention"]["keys"])
+    sample = brief["schema_example"]["concepts"]
+    assert frozenset(sample["locator_keys"]) == conventional
+    assert "old-style" not in sample["path"]
+
+
+def test_brief_renders_actual_frontmatter_not_just_body(tmp_path: Path) -> None:
+    """The body excerpt has no frontmatter, so it could not teach the schema."""
+    vault = _vault(tmp_path)
+    _page(vault, "alpha", title="Alpha", summary="A concept page about sandbox isolation.")
+
+    brief = _brief_for(tmp_path, vault)
+    markdown = render_brief_markdown(brief)
+
+    assert "```yaml" in markdown
+    assert "category: concept" in markdown
+    assert "lifecycle_changed:" in markdown
+
+
+def test_brief_stays_well_formed_when_no_locator_convention_exists(tmp_path: Path) -> None:
+    """A vault with no provenance locators must not render a glued heading."""
+    vault = _vault(tmp_path)
+    bare = vault / "concepts" / "bare.md"
+    bare.write_text(
+        """---
+title: Bare
+category: concept
+tags: [probe]
+sources: []
+summary: No locators here.
+provenance:
+  extracted: 1.0
+  inferred: 0.0
+  ambiguous: 0.0
+base_confidence: 0.5
+lifecycle: draft
+lifecycle_changed: 2026-12-07
+tier: supporting
+created: 2026-12-07
+updated: 2026-12-07
+---
+
+# Bare
+
+Body.
+""",
+        encoding="utf-8",
+    )
+
+    brief = _brief_for(tmp_path, vault)
+
+    assert brief["locator_convention"]["keys"] == []
+    markdown = render_brief_markdown(brief)
+    lines = markdown.splitlines()
+    in_fence = False
+    for index, line in enumerate(lines):
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if line.startswith("## ") and index > 0 and not in_fence:
+            assert not lines[index - 1].strip(), f"heading glued: {line}"
+    assert markdown.count("```") % 2 == 0, "unbalanced code fences"
+    assert "## Page shape to imitate" in markdown
