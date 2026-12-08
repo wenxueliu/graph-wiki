@@ -160,16 +160,68 @@ def test_read_document_section_verifies_the_source_hash(tmp_path: Path) -> None:
     assert "hash" in str(excinfo.value).lower()
 
 
-def test_outline_lists_leaf_sections_only(tmp_path: Path) -> None:
+def test_outline_lists_leaf_sections_and_container_intros(tmp_path: Path) -> None:
     plan_path, document_id, _vault = _plan(tmp_path)
 
     outline = build_outline(plan_path, document_id)
-    selectors = [section["selector"] for section in outline["sections"]]
+    by_selector = {section["selector"]: section for section in outline["sections"]}
 
-    # "Sources" has children, so it is a container, not a leaf.
-    assert not any(selector.endswith(" > Sources") for selector in selectors)
-    assert any("Read from where you left off" in selector for selector in selectors)
-    assert any(selector.endswith("Memory") for selector in selectors)
+    # The leaf subsections are listed.
+    assert any("Read from where you left off" in selector for selector in by_selector)
+    assert any(selector.endswith("Memory") for selector in by_selector)
+    # "Sources" is a container, but its intro ("How a scheduled agent reads its
+    # inputs.") is content no other selector covers, so it is listed too.
+    container = next(
+        (section for selector, section in by_selector.items()
+         if selector.endswith(" > Sources")), None
+    )
+    assert container is not None
+    assert container["has_children"] is True
+    assert container["size_bytes"] > 0
+
+
+def test_container_section_reads_only_its_intro(tmp_path: Path) -> None:
+    plan_path, document_id, _vault = _plan(tmp_path)
+
+    own = read_document_section(plan_path, document_id, "Automation Notes > Sources")
+    whole = read_document_section(
+        plan_path, document_id, "Automation Notes > Sources", include_subsections=True
+    )
+
+    assert "How a scheduled agent reads its inputs" in own
+    # The intro must not swallow its children.
+    assert "bookmark per source" not in own
+    assert "bookmark per source" in whole
+    assert len(own) < len(whole)
+
+
+def test_container_and_child_reads_do_not_double_count(tmp_path: Path) -> None:
+    plan_path, document_id, _vault = _plan(tmp_path)
+
+    container = read_document_section(plan_path, document_id, "Automation Notes > Sources")
+    child_a = read_document_section(
+        plan_path, document_id, "Automation Notes > Sources > Read from where you left off"
+    )
+    child_b = read_document_section(
+        plan_path, document_id, "Automation Notes > Sources > Failed reads"
+    )
+
+    # No sentence should be returned by more than one selector.
+    assert "How a scheduled agent reads its inputs" not in child_a
+    assert "How a scheduled agent reads its inputs" not in child_b
+    assert len({container, child_a, child_b}) == 3
+
+
+def test_outline_coverage_accounts_for_container_intros(tmp_path: Path) -> None:
+    plan_path, document_id, _vault = _plan(tmp_path)
+
+    coverage = build_outline(plan_path, document_id)["coverage"]
+
+    # Every byte below the H1 is reachable through some selector, so the only
+    # uncovered prose is the title/preamble above the first H2.
+    assert coverage["covered_bytes"] > 0
+    assert coverage["covered_bytes"] + coverage["uncovered_bytes"] == coverage["document_bytes"]
+    assert coverage["uncovered_bytes"] < coverage["document_bytes"]
 
 
 def test_outline_reports_spans_and_coverage(tmp_path: Path) -> None:

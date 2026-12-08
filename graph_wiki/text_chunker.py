@@ -947,7 +947,21 @@ def read_text_chunk(source: Path, unit: ChunkUnit) -> str:
 
 @dataclass(frozen=True)
 class SectionSpan:
-    """One heading and the byte range it governs, up to the next sibling."""
+    """One heading with the byte ranges it governs.
+
+    Two ranges matter and they are not the same for a section that has
+    subsections:
+
+    * ``start_byte``–``end_byte`` is everything under the heading, including
+      its descendants;
+    * ``start_byte``–``own_end_byte`` is only the prose written directly under
+      the heading, before its first subsection.
+
+    A container's intro is real content — it often carries the section's
+    argument while the subsections carry the detail — so callers must be able
+    to address it. Reading the full range of a container would include every
+    child as well, which double-counts when children are read separately.
+    """
 
     heading_path: tuple[str, ...]
     level: int
@@ -955,6 +969,16 @@ class SectionSpan:
     end_byte: int
     start_line: int
     end_line: int
+    own_end_byte: int = 0
+    own_end_line: int = 0
+
+    @property
+    def has_children(self) -> bool:
+        return self.own_end_byte != self.end_byte
+
+    @property
+    def own_size_bytes(self) -> int:
+        return max(0, self.own_end_byte - self.start_byte)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -964,6 +988,10 @@ class SectionSpan:
             "end_byte": self.end_byte,
             "start_line": self.start_line,
             "end_line": self.end_line,
+            "own_end_byte": self.own_end_byte,
+            "own_end_line": self.own_end_line,
+            "has_children": self.has_children,
+            "own_size_bytes": self.own_size_bytes,
         }
 
 
@@ -1012,7 +1040,15 @@ def section_spans(source: Path) -> list[SectionSpan]:
     for position, (level, heading_path, start_byte, start_line) in enumerate(headings):
         end_byte = total
         end_line = line_no
+        own_end_byte = total
+        own_end_line = line_no
+        own_set = False
         for later_level, _later_path, later_start, later_line in headings[position + 1 :]:
+            if not own_set:
+                # The first heading of any depth ends this section's own prose.
+                own_end_byte = later_start
+                own_end_line = later_line - 1
+                own_set = True
             if later_level <= level:
                 end_byte = later_start
                 end_line = later_line - 1
@@ -1025,6 +1061,8 @@ def section_spans(source: Path) -> list[SectionSpan]:
                 end_byte=end_byte,
                 start_line=start_line,
                 end_line=end_line,
+                own_end_byte=own_end_byte,
+                own_end_line=own_end_line,
             )
         )
     return spans
@@ -1064,16 +1102,30 @@ def find_section(source: Path, heading: str) -> SectionSpan:
     raise TextChunkError(f"heading {wanted!r} is ambiguous; candidates: {titles}")
 
 
-def read_section(source: Path, heading: str, *, expected_hash: str) -> str:
-    """Verify the source hash, then decode exactly one section."""
+def read_section(
+    source: Path,
+    heading: str,
+    *,
+    expected_hash: str,
+    include_subsections: bool = False,
+) -> str:
+    """Verify the source hash, then decode exactly one section.
+
+    By default a container section yields only the prose written directly under
+    its own heading, so reading several containers and their children cannot
+    return the same text twice. ``include_subsections=True`` returns the whole
+    subtree, which is what a reader wants when summarising a branch.
+    """
     path = _validate_source(source)
     span = find_section(path, heading)
+    end_byte = span.end_byte if include_subsections else span.own_end_byte
+    end_line = span.end_line if include_subsections else span.own_end_line
     unit = unit_for_range(
         start_byte=span.start_byte,
-        end_byte=span.end_byte,
+        end_byte=end_byte,
         expected_hash=expected_hash,
         start_line=span.start_line,
-        end_line=span.end_line,
+        end_line=end_line,
         allow_unsafe_hard_budget=True,
     )
     return read_text_chunk(path, unit)

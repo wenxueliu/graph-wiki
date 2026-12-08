@@ -227,9 +227,15 @@ def read_document_outline(plan_path: Path, document_id: str) -> list[dict[str, A
 
 
 def read_document_section(
-    plan_path: Path, document_id: str, heading: str
+    plan_path: Path, document_id: str, heading: str, *,
+    include_subsections: bool = False,
 ) -> str:
-    """Read one named section of a planned document, hash-verified."""
+    """Read one named section of a planned document, hash-verified.
+
+    A container section returns only its own introduction by default, so a
+    caller reading a container and then its children never sees the same prose
+    twice.
+    """
     _plan, document = load_document(plan_path, document_id)
     source = Path(document["source_path"])
     start = int(document["start_byte"])
@@ -240,7 +246,9 @@ def read_document_section(
             f"section {heading!r} falls outside document {document_id}"
         )
     return read_section(
-        source, heading, expected_hash=str(document["source_content_hash"])
+        source, heading,
+        expected_hash=str(document["source_content_hash"]),
+        include_subsections=include_subsections,
     )
 
 

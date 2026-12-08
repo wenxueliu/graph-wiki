@@ -57,24 +57,26 @@ def _slugify(text: str) -> str:
     return cleaned or "untitled"
 
 
-def _leaf_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return the sections that contain no subsection of their own.
+def _readable_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the sections that carry text of their own.
 
-    A container's byte span covers its children, so treating it as a unit would
-    rank the same prose twice and make every container look like a better page
-    candidate than its own subsections.
+    A container's full span covers its children, so listing the container and
+    its children as separate units would rank the same prose twice. But a
+    container's *introduction* is its own content — it often states the
+    section's argument while the subsections carry detail — so a container with
+    a non-empty own range is listed too, and reads only its own prose.
+
+    Sections whose own range is empty (a bare heading that introduces nothing)
+    are skipped: reading them would return just the heading line.
     """
-    leaves: list[dict[str, Any]] = []
-    for position, section in enumerate(sections):
-        path = tuple(section["heading_path"])
-        has_child = any(
-            len(tuple(other["heading_path"])) > len(path)
-            and tuple(other["heading_path"])[: len(path)] == path
-            for other in sections[position + 1 :]
-        )
-        if not has_child:
-            leaves.append(section)
-    return leaves
+    readable: list[dict[str, Any]] = []
+    for section in sections:
+        own_size = section.get("own_size_bytes")
+        if own_size is None:
+            own_size = section["end_byte"] - section["start_byte"]
+        if own_size > 0 or not section.get("has_children"):
+            readable.append(section)
+    return readable
 
 
 def build_outline(
@@ -92,10 +94,10 @@ def build_outline(
 
     profiles = [_page_profile(path, vault) for path in iter_content_pages(vault)]
     all_sections = read_document_outline(plan_path, document_id)
-    leaves = _leaf_sections(all_sections)
+    readable = _readable_sections(all_sections)
 
     entries: list[dict[str, Any]] = []
-    for section in leaves:
+    for section in readable:
         heading_path = section["heading_path"]
         # The document H1 is the source title, not a knowledge unit.
         if section["level"] < 2:
@@ -139,8 +141,9 @@ def build_outline(
             "start_line": section["start_line"],
             "end_line": section["end_line"],
             "start_byte": section["start_byte"],
-            "end_byte": section["end_byte"],
+            "end_byte": section["own_end_byte"],
             "size_bytes": len(body.encode("utf-8")),
+            "has_children": section["has_children"],
             "tokens": tokens,
             "existing_candidates": candidates,
         })
@@ -148,6 +151,8 @@ def build_outline(
     _annotate_related(entries)
     for entry in entries:
         entry.pop("tokens", None)
+    _annotate_coverage(entries, all_sections, document)
+    span_coverage = document.pop("_coverage_tally", {})
 
     return {
         "outline_version": 1,
@@ -164,7 +169,54 @@ def build_outline(
         },
         "existing_page_count": len(profiles),
         "sections": entries,
-        "coverage": _coverage(entries),
+        "coverage": _coverage(entries, span_coverage),
+    }
+
+
+def _annotate_coverage(
+    entries: list[dict[str, Any]],
+    all_sections: list[dict[str, Any]],
+    document: dict[str, Any],
+) -> None:
+    """Report how much of the document the listed sections account for.
+
+    Containers contribute only their own prose here. Anything left over is
+    prose no selector covers — a preamble before the first subheading, or a
+    heading whose body is empty — and the caller should know it exists rather
+    than assume the outline is exhaustive.
+    """
+    covered: list[tuple[int, int]] = []
+    for section in all_sections:
+        # The document H1 is the source title and is excluded from the
+        # proposal, so it does not count as covered content either.
+        if section["level"] >= 2:
+            covered.append((section["start_byte"], section["own_end_byte"]))
+    covered.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in covered:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+
+    doc_start = int(document["start_byte"])
+    doc_end = int(document["end_byte"])
+    tally = 0
+    gaps: list[dict[str, int]] = []
+    cursor = doc_start
+    for start, end in merged:
+        if start > cursor:
+            gaps.append({"start_byte": cursor, "end_byte": start})
+        tally += max(0, min(end, doc_end) - max(start, doc_start))
+        cursor = max(cursor, end)
+    if cursor < doc_end:
+        gaps.append({"start_byte": cursor, "end_byte": doc_end})
+
+    document["_coverage_tally"] = {
+        "document_bytes": doc_end - doc_start,
+        "covered_bytes": tally,
+        "uncovered_bytes": sum(gap["end_byte"] - gap["start_byte"] for gap in gaps),
+        "uncovered_ranges": gaps,
     }
 
 
@@ -184,17 +236,22 @@ def _annotate_related(entries: list[dict[str, Any]]) -> None:
         entry["related_sections"] = related
 
 
-def _coverage(entries: list[dict[str, Any]]) -> dict[str, Any]:
+def _coverage(
+    entries: list[dict[str, Any]], span_coverage: dict[str, Any]
+) -> dict[str, Any]:
+    """Combine section statistics with how much of the document they cover."""
     with_home = [
         entry for entry in entries
         if entry.get("existing_candidates")
         and entry["existing_candidates"][0]["score"] >= 0.3
     ]
-    return {
+    result: dict[str, Any] = {
         "sections": len(entries),
         "sections_with_a_likely_existing_page": len(with_home),
         "total_bytes": sum(entry.get("size_bytes") or 0 for entry in entries),
     }
+    result.update(span_coverage)
+    return result
 
 
 def render_outline_markdown(outline: dict[str, Any]) -> str:

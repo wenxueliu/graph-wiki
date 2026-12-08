@@ -2219,7 +2219,10 @@ def cmd_text_document_read(args: argparse.Namespace) -> int:
             print(payload)
             return 0
         if args.section:
-            content = read_document_section(plan, args.document_id, args.section)
+            content = read_document_section(
+                plan, args.document_id, args.section,
+                include_subsections=args.subsections,
+            )
         else:
             content = read_document(plan, args.document_id)
     except (OSError, ValueError, PipelineContractError, TextChunkError) as exc:
@@ -4282,6 +4285,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--outline",
         action="store_true",
         help="list the sections of this document with their line/byte spans instead of text",
+    )
+    tdr.add_argument(
+        "--subsections",
+        action="store_true",
+        help=(
+            "with --section, include the section's subsections; by default a "
+            "container section yields only its own introduction"
+        ),
     )
     tdr.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     tdr.set_defaults(func=cmd_text_document_read)
