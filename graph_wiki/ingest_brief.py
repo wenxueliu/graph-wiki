@@ -16,6 +16,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from graph_wiki.frontmatter import FRONTMATTER_RE
+from graph_wiki.frontmatter import scalar as frontmatter_scalar
+from graph_wiki.frontmatter import tags as frontmatter_tags
 from graph_wiki.ingest_documents import load_document, read_document
 from graph_wiki.knowledge_pack import (
     active_knowledge_pack,
@@ -37,44 +40,19 @@ STOP_TOKENS = frozenset(
 )
 DIGIT_RE = re.compile(r"^\d+$")
 
-_FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?", re.DOTALL)
-_TAGS_INLINE_RE = re.compile(r"^tags:\s*\[([^\]]*)\]", re.MULTILINE)
-_TAGS_BLOCK_RE = re.compile(r"^tags:\s*\n((?:\s*-\s*.+\n)+)", re.MULTILINE)
-_TAG_ITEM_RE = re.compile(r"^\s*-\s*(.+?)\s*$", re.MULTILINE)
-
-
-def _front_scalar(front: str, key: str) -> str:
-    match = re.search(rf"^{re.escape(key)}:[ \t]*(.*)$", front, re.MULTILINE)
-    if not match:
-        return ""
-    value = match.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1]
-    return value.strip()
-
-
-def _tags(front: str) -> list[str]:
-    inline = _TAGS_INLINE_RE.search(front)
-    if inline:
-        return [item.strip().strip("'\"") for item in inline.group(1).split(",") if item.strip()]
-    block = _TAGS_BLOCK_RE.search(front)
-    if block:
-        return [match.group(1).strip().strip("'\"") for match in _TAG_ITEM_RE.finditer(block.group(1))]
-    return []
-
 
 def _page_profile(path: Path, vault: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8", errors="replace")
-    match = _FRONTMATTER_RE.match(text)
+    match = FRONTMATTER_RE.match(text)
     front = match.group(1) if match else ""
     body = text[match.end():] if match else text
     return {
         "path": path.relative_to(vault).as_posix(),
         "slug": path.stem,
-        "title": _front_scalar(front, "title") or path.stem,
-        "summary": _front_scalar(front, "summary"),
-        "category": _front_scalar(front, "category"),
-        "tags": _tags(front),
+        "title": frontmatter_scalar(front, "title") or path.stem,
+        "summary": frontmatter_scalar(front, "summary"),
+        "category": frontmatter_scalar(front, "category"),
+        "tags": frontmatter_tags(front),
         "headings": [
             line.lstrip("#").strip()
             for line in body.splitlines()

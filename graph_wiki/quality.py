@@ -38,6 +38,9 @@ RESERVED_PAGE_STEMS = frozenset({"index", "log", "hot", "_insights"})
 PROVENANCE_AMBIGUOUS_WARN = 0.15
 PROVENANCE_INFERRED_WARN = 0.40
 PROVENANCE_SUM_TOLERANCE = 0.02
+# The only keys under ``provenance:`` that carry a ratio. Anything else there
+# (notably the ``locators`` evidence list) is metadata, not a fraction.
+PROVENANCE_RATIO_KEYS = frozenset({"extracted", "inferred", "ambiguous"})
 # Review cadence by lifecycle at confidence 0.5. The effective interval grows
 # with confidence and shrinks when the vault has weaker evidence.
 REVIEW_SLA_DAYS = {
@@ -102,7 +105,14 @@ def _parse_page(
                 child = lines[index].strip()
                 if ":" in child:
                     child_key, child_raw = child.split(":", 1)
-                    provenance[child_key.strip()] = _parse_fraction(child_raw)
+                    child_key = child_key.strip()
+                    # ``locators`` is the evidence list the page template puts
+                    # under ``provenance``. It is not a ratio, and parsing it
+                    # as one marked every properly sourced page invalid.
+                    if child_key not in PROVENANCE_RATIO_KEYS:
+                        index += 1
+                        continue
+                    provenance[child_key] = _parse_fraction(child_raw)
                 index += 1
             continue
         if key == "sources":

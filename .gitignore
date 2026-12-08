@@ -34,3 +34,6 @@ extensions/brain-capture/*.zip
 
 # Generated Obsidian vault state inside examples
 example/*/.obsidian/
+
+# Local config directory when GRAPH_WIKI_CONFIG_DIR points inside the checkout
+.graph-wiki/

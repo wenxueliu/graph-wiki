@@ -27,6 +27,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Iterator
 
+from graph_wiki.frontmatter import scalar as frontmatter_scalar
 from graph_wiki.relationships import (
     body_wikilink_targets,
     collect_typed_relationships,
@@ -43,7 +44,6 @@ _TAGS_RE = re.compile(r"^tags:\s*\[([^\]]+)\]", re.MULTILINE)
 _TAGS_LIST_RE = re.compile(r"^tags:\s*\n((?:\s+-\s+\S+\n)+)", re.MULTILINE)
 _CATEGORY_RE = re.compile(r"^category:\s*(\w+)", re.MULTILINE)
 _TIER_RE = re.compile(r"^tier:\s*(\w+)", re.MULTILINE)
-_BLOCK_SCALAR_RE = re.compile(r"^[>|][+-]?\d*$")
 
 INDEX_VERSION = 4
 INDEX_FILENAME = "frontmatter-index.json"
@@ -91,26 +91,8 @@ def build_page_index(vault: Path) -> dict[str, dict[str, Any]]:
 
 
 def _extract_scalar(front: str, key: str) -> str:
-    """Extract a YAML scalar value, folding block scalars (``>`` / ``|``)."""
-    lines = front.splitlines()
-    pattern = re.compile(rf"^{re.escape(key)}:\s*(.*)$")
-    for i, line in enumerate(lines):
-        m = pattern.match(line)
-        if not m:
-            continue
-        rest = m.group(1).strip()
-        if not rest or _BLOCK_SCALAR_RE.match(rest):
-            block_lines = []
-            for cont in lines[i + 1 :]:
-                if cont.strip() == "":
-                    continue
-                if re.match(r"^\s+\S", cont):
-                    block_lines.append(cont.strip())
-                else:
-                    break
-            return " ".join(block_lines).strip()
-        return rest.strip("\"'")
-    return ""
+    """Extract one scalar, folding block scalars (``>`` / ``|``)."""
+    return frontmatter_scalar(front, key)
 
 
 def _extract_child_scalar(front: str, parent: str, child: str) -> str:

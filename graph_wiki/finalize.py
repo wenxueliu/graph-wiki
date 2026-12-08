@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from graph_wiki.frontmatter import frontmatter_block
+from graph_wiki.frontmatter import scalar as frontmatter_scalar
 from graph_wiki.ingest_documents import commit_document, load_document
 from graph_wiki.log_append import LogError, parse_fields, render_event
 from graph_wiki.ingest_pipeline import PipelineContractError
@@ -73,9 +75,9 @@ def _page_meta(vault: Path) -> dict[str, dict[str, str]]:
             continue
         if not text.startswith("---"):
             continue
-        front = text[3:].split("\n---", 1)[0]
-        title = _front_scalar(front, "title") or path.stem
-        summary = _front_scalar(front, "summary")
+        front = frontmatter_block(text)
+        title = frontmatter_scalar(front, "title") or path.stem
+        summary = frontmatter_scalar(front, "summary")
         relative = path.relative_to(vault).as_posix()
         meta[relative] = {
             "title": title,
@@ -84,16 +86,6 @@ def _page_meta(vault: Path) -> dict[str, dict[str, str]]:
             "section": relative.split("/", 1)[0] if "/" in relative else "",
         }
     return meta
-
-
-def _front_scalar(front: str, key: str) -> str:
-    match = re.search(rf"^{re.escape(key)}:[ \t]*(.*)$", front, re.MULTILINE)
-    if not match:
-        return ""
-    value = match.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1]
-    return value
 
 
 def _section_title(section: str) -> str:

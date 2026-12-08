@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from graph_wiki.frontmatter import scalar as frontmatter_scalar
+
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
 _TOP_FIELD_RE = re.compile(r"^([A-Za-z_][\w-]*):", re.MULTILINE)
 
@@ -81,13 +83,12 @@ def validate_text(text: str, *, path: str | Path = "<stdin>") -> dict[str, Any]:
     elif not _check_provenance_block(frontmatter):
         warnings.append("provenance block present but missing sub-keys (extracted/inferred/ambiguous)")
 
-    # Summary length check
+    # Summary length check. Measure the *effective* value: a folded block
+    # scalar is one summary, not the literal indicator plus one line.
     if "summary" in fields:
-        for line in frontmatter.splitlines():
-            if line.startswith("summary:"):
-                value = line.split(":", 1)[1].strip().strip("'\"")
-                if len(value) > 200:
-                    warnings.append(f"summary is {len(value)} chars (max 200)")
+        value = frontmatter_scalar(frontmatter, "summary").strip()
+        if len(value) > 200:
+            warnings.append(f"summary is {len(value)} chars (max 200)")
 
     return {
         "path": str(path),
