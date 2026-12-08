@@ -545,7 +545,7 @@ Available for automation, scripting, and debugging. Skills call some of these in
 | `text-chunk-strategies` | List built-in, registered, and installed custom chunk strategies |
 | `text-chunk-read <source>` | Verify the source hash and materialize exactly one planned byte range |
 | `text-document-plan <source>` | Normalize all supported sources into manifest-backed Ingest Documents; small files produce one, large files produce several |
-| `text-document-read <plan>` | Verify and materialize one planned Ingest Document, one named `--section` of it, or its `--outline` of selectable sections |
+| `text-document-read <plan>` | Verify and materialize one planned Ingest Document, one named `--section` of it (its own prose by default, its whole subtree with `--subsections`), or its `--outline` of selectable sections |
 | `log-append <vault>` | Append one structured `log.md` event atomically and idempotently — no model involved |
 | `text-ingest-brief <plan>` | Resolve existing-page candidates, routing, page shape, and tag vocabulary for one document (no model calls) |
 | `text-ingest-outline <plan>` | List the leaf sections of one document with exact spans and ranked existing-page matches, so the page set can be decided without reading the whole source (no model calls) |
@@ -596,6 +596,8 @@ graph-wiki text-ingest-outline /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-outline.md --output /tmp/doc-outline.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-... \
   --section "SOURCES > Read from where you left off"
+graph-wiki text-document-read /tmp/document-plan.json --document-id doc-... \
+  --section "SOURCES" --subsections   # whole branch instead of just its intro
 graph-wiki text-ingest-brief /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-brief.md --output /tmp/doc-brief.json --pretty
 graph-wiki text-document-finalize /tmp/document-plan.json \

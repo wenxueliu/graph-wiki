@@ -51,6 +51,13 @@ another worker or subagent.
    the unit. A section-scoped read keeps your evidence bounded to the prose your
    page is actually about, and makes the locator range unambiguous.
 
+   A section that has subsections (`has_children: true` in the outline) returns
+   only the prose written directly under its own heading, not its children. That
+   intro is real content — it usually states the section's argument — so a page
+   built from a parent section is expected. Pass `--subsections` only when the
+   page should cover the whole branch; then record the full byte range in your
+   locator and do not also cite the children separately.
+
    A source hash or range mismatch is a hard failure: write nothing.
 
 ## Write one page
