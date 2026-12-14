@@ -12,11 +12,13 @@ import hashlib
 import json
 import os
 import tempfile
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from graph_wiki.ingest_pipeline import PipelineContractError, discover_sources
+from graph_wiki.locks import vault_lock
 from graph_wiki.text_chunker import (
     CHUNKER_VERSION,
     ChunkUnit,
@@ -258,8 +260,14 @@ def commit_document(
     *,
     pages_created: list[str] | None = None,
     pages_updated: list[str] | None = None,
+    lock_held: bool = False,
 ) -> dict[str, Any]:
-    """Atomically mark one successfully integrated document complete."""
+    """Atomically mark one successfully integrated document complete.
+
+    The manifest is a read-modify-write ledger, so the read and the replacement
+    both happen under the vault write lock. ``lock_held`` lets a finalize
+    transaction that already owns that lock commit without re-entering it.
+    """
     plan, document = load_document(plan_path, document_id)
     content = read_document(plan_path, document_id)
     created = list(dict.fromkeys(pages_created or []))
@@ -277,33 +285,37 @@ def commit_document(
             raise PipelineContractError(f"document page escapes the vault: {raw_page}") from exc
         if not resolved_page.is_file():
             raise PipelineContractError(f"document page does not exist: {raw_page}")
-    manifest = _load_manifest(vault)
-    manifest.setdefault("version", 1)
-    records = manifest.get(MANIFEST_KEY)
-    if not isinstance(records, dict):
-        records = {}
-    records[document_id] = {
-        "status": "complete",
-        "source_path": document["source_path"],
-        "source_content_hash": document["source_content_hash"],
-        "document_hash": f"sha256:{hashlib.sha256(content.encode('utf-8')).hexdigest()}",
-        "document_index": document["document_index"],
-        "unit_id": document["unit_id"],
-        "start_line": document["start_line"],
-        "end_line": document["end_line"],
-        "start_byte": document["start_byte"],
-        "end_byte": document["end_byte"],
-        "heading_path": document.get("heading_path", []),
-        "chunker_version": document.get("chunker_version", CHUNKER_VERSION),
-        "budget": document["budget"],
-        "chunking": document["chunking"],
-        "pages_created": created,
-        "pages_updated": updated,
-        "pages_produced": pages,
-        "last_ingested": datetime.now(timezone.utc).isoformat(),
-    }
-    manifest[MANIFEST_KEY] = records
-    _atomic_write_json(vault / ".manifest.json", manifest)
+    lock = nullcontext() if lock_held else vault_lock(
+        vault, purpose=f"commit {document_id}"
+    )
+    with lock:
+        manifest = _load_manifest(vault)
+        manifest.setdefault("version", 1)
+        records = manifest.get(MANIFEST_KEY)
+        if not isinstance(records, dict):
+            records = {}
+        records[document_id] = {
+            "status": "complete",
+            "source_path": document["source_path"],
+            "source_content_hash": document["source_content_hash"],
+            "document_hash": f"sha256:{hashlib.sha256(content.encode('utf-8')).hexdigest()}",
+            "document_index": document["document_index"],
+            "unit_id": document["unit_id"],
+            "start_line": document["start_line"],
+            "end_line": document["end_line"],
+            "start_byte": document["start_byte"],
+            "end_byte": document["end_byte"],
+            "heading_path": document.get("heading_path", []),
+            "chunker_version": document.get("chunker_version", CHUNKER_VERSION),
+            "budget": document["budget"],
+            "chunking": document["chunking"],
+            "pages_created": created,
+            "pages_updated": updated,
+            "pages_produced": pages,
+            "last_ingested": datetime.now(timezone.utc).isoformat(),
+        }
+        manifest[MANIFEST_KEY] = records
+        _atomic_write_json(vault / ".manifest.json", manifest)
     return {
         "document_id": document_id,
         "status": "complete",

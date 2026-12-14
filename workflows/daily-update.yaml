@@ -49,7 +49,7 @@ steps:
       1. 用 `rg --files` 或等价 find 枚举 vault live `.md` 页面；只纳入 active Knowledge Pack content_roots，排除其 skip/system dirs，并区分 root special files；不得硬编码 default Pack 目录。
       2. 读取 index.md 及每个 live page 的 title/category/tags/summary frontmatter，不为 index refresh 全读 page body。
       3. 比较实际 inventory 与 index links：添加缺失 live page，移除不存在/非 live/staged entry，修正重复、category、summary/tags drift；每页在 index 恰好一次。
-      4. 保持 owner index conventions 与 header；没有差异时字节不变。写入使用 temporary sibling + atomic replacement。
+      4. 保持 owner index conventions 与 header；没有差异时字节不变。写入前运行 `graph-wiki file-hash "<vault>" --path index.md` 取 base hash，把完整 index 写临时文件后用 `graph-wiki special-write "<vault>" --path index.md --content "<temp-file>" --expect-hash "<base-hash>"` 在 vault lock 下原子写入；冲突退出 `3` 时重读最新 index、重新对账后用新 hash 重试，禁止覆盖。
       5. 写 index-reconciliation.json 和 index-report.md，列出 before/after count、added/removed/updated/duplicates、validation 与是否实际刷新。
     input: daily-context.md + vault/index.md + live page frontmatter inventory
     output: 已对齐或保持不变的 index.md + index-reconciliation.json + index-report.md
@@ -66,6 +66,7 @@ steps:
     do: |
       1. 读取 hot.md 的 `updated:`。若有效且距现在<=48h，保持 hot.md 字节不变；缺失、无效或>48h 才刷新。
       2. 刷新时只读取 10 个最近修改的 live knowledge pages，按 wiki-context.json 的 retrieval order 生成约 500 字 semantic snapshot；保持 `# Hot Cache`、updated、Recent Activity、Active Threads、Key Takeaways、Flagged Contradictions，并保留最近 3 次 operations。不得把 staged 内容说成 live。Recent Activity 由本步骤从 `log.md` 与 `_meta/log/*.md` 重建为有界窗口（默认最近 20 条事件），因为 ingest 已不再向该段落追加，若在此不重建则该段落会停止更新。
+刷新写入时先运行 `graph-wiki file-hash "<vault>" --path hot.md` 取 base hash，把完整 hot.md 写临时文件后用 `graph-wiki special-write "<vault>" --path hot.md --content "<temp-file>" --expect-hash "<base-hash>"` 加锁原子写入；冲突退出 `3` 时重读、重算 Recent Activity/timestamp 后再写。未刷新时不得调用该命令。
       3. 用 source-freshness.json 的 stale_count 写 STATE_DIR：`.last_update`=当前 epoch、`.pending_delta`=非负 stale count、`.vault_path`=canonical vault。mkdir/write 使用安全 exact path 与 atomic replacement。
       4. `.last_update` 必须在写入完成时接近当前时间；state files 不混入其他 vault。写 hot-state-report.md，记录 hot age/refreshed、selected pages、state paths/values/timestamps。
     input: daily-context.md + freshness/index reports + hot.md + 最近修改 live pages

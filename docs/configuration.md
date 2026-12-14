@@ -131,6 +131,7 @@ The deterministic `lint`, `trust-record`, and `trust-check` commands use the sam
 |---|---|---|
 | `OBSIDIAN_VAULT_PATH` | **Required.** Absolute path to your vault | — |
 | `GRAPH_WIKI_CONFIG_DIR` | Relocates `config`, `config.<name>`, and `WRITING.md`. Environment or nearest `.env`; relative values resolve against that `.env` | `~/.graph-wiki`; shipped `.env.example` sets `.graph-wiki` |
+| `GRAPH_WIKI_LOCK_TIMEOUT_SECONDS` | How long a writer waits for a vault, page, plan, or Job lock before failing | `120` |
 | `GRAPH_WIKI_REPO` | Where this repo is cloned (set by setup; used for skill/asset lookups) | *auto* |
 | `OBSIDIAN_SOURCES_DIR` | Comma-separated source directories to ingest documents from | *(empty)* |
 | `OBSIDIAN_MAX_PAGES_PER_INGEST` | Max pages created or updated per ingest | `15` |

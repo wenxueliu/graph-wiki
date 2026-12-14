@@ -53,11 +53,52 @@ Text ingest 会发现自己本地 UTF-8 的 Markdown、纯文本与 reStructured
 
 每个待处理的 ingest document 都由父 Agent 派发给一个全新的 `general-purpose` subagent，只带上它的
 plan 绑定与冻结的 wiki context。Worker 只物化一个经过哈希校验的区间，并把该区间视为一份完整输入文档。
-Subagent 之间不共享来源正文与模型上下文，因此原始文件大小永远不会撑爆单个会话。写入保持串行，以免两个
-subagent 覆盖同一个规范页面。
+Subagent 之间不共享来源正文与模型上下文，因此原始文件大小永远不会撑爆单个会话。目标页面不同的写入可以
+并行；对同一个规范页面的写入由下文所述的 `page-write` compare-and-swap 串行化。
 
 在可恢复的 `wiki-folder-ingest` 路径中，小来源使用 inline 归并，而较大的区间通过有界隔离 worker 提取
 为已验证的 Packet。持久化 Job 负责续跑、排序、staged review 与来源级完成。
+
+#### 并发与加锁
+
+Ingest 只有一个并行窗口和一个串行尾部：
+
+- **可并行：** context 解析、规划、brief/outline、Packet 提取，以及目标 canonical page 互不相同的
+  页面写入。这些操作要么只读，要么各自只触碰一个页面。
+- **必须串行：** 同一个 canonical page 的两个写入者、ingest 末尾的 special file/manifest 事务、
+  同一 source root 的 Job 规划，以及每次 `job.json` 状态推进。
+
+写入边界使用跨进程 advisory lock（POSIX 用 `flock`，Windows 用 `msvcrt`），进程崩溃后锁会自动
+释放，不会留下需要人工清理的 stale lock：
+
+- `page-write` 获取共享 vault lock 与 per-page lock，比较页面当前 SHA-256 与 worker 读取时的 hash，
+  再运行页面 gate 并原子替换。不同页面不会竞争；排他的 finalize/delete/log-append 会等待正在进行的
+  页面事务，而不是在页面变化中途重建索引。hash 不一致就是 conflict（退出码 3）：worker 必须重读
+  并重新归并。
+- finalize 事务（重建 `index.md`、追加 `log.md`、刷新 `hot.md`、提交 `.manifest.json`）在整个
+  read-modify-write 序列上持有同一个 vault write lock，因此第二个 finalize 会重读第一个的结果，
+  而不是覆盖它的快照。
+- Job 规划持有 per-source-root plan lock；unit 推进与 staged review 决定持有 per-Job lock。
+- 维护流程复用同一组原语：`cross-linker`、`tag-taxonomy`、`wiki-dedup`、`wiki-synthesize`、
+  `wiki-update` 与 `daily-update` 的页面编辑走 `page-write`（历史页面用 `--maintenance`），
+  `hot.md`、`index.md`、taxonomy 与 `.manifest.json` 走 `special-write`。`log-append` 本身已
+  加锁，manifest 在 dedup/update 事务中仍是最后一个写入。
+- 锁文件位于 `_meta/.locks/`（每个 Job 另有 `.job-state.lock`），带有诊断 metadata；正确性来自
+  OS 锁本身，而不是 metadata。
+
+并发契约是强制约束：
+
+- **锁内不得调用模型。** 页面撰写、提取、综合与归并决策都在加锁提交之前完成；锁只覆盖确定性的
+  文件事务。
+- **锁不得跨命令存活。** 锁在单个 CLI invocation 内获取和释放；任何 workflow 都不得跨步骤、跨模型
+  调用或跨人工门持有租约。
+- **每个共享 read-modify-write 都必须走拥有该状态的 CLI。** 直接编辑页面或 special file 会绕过
+  契约；worker 与维护 skill 必须调用 `page-write`、`special-write`、`log-append` 与 Job 状态命令。
+- **冲突不得自动消解。** 退出码 `3` 必须重读当前文件、重算并重新归并；不得重试旧内容。
+- **manifest 最后写。** 事务允许留下可恢复的中间态（page/index/log 已更新、manifest 未提交），但
+  不得在 manifest 之前宣称完成。
+- **多步原子性需要批量 CLI。** 若 workflow 需要跨步骤全有或全无，应把确定性 apply 收进一个命令，
+  而不是增加跨命令锁。
 
 每个页面在写入时，frontmatter 中还会得到 1–2 句 `summary:`——之后的查询用它在不打开页面的情况下预览。查询会隐藏 `archived`/`sunset` 页面，并把 `draft`、`disputed`、`deprecated` 知识排在成熟页面之后——分歧仍然可见，但不会主导结果。
 

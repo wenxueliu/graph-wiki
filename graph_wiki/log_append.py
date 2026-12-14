@@ -29,9 +29,12 @@ from __future__ import annotations
 
 import re
 import tempfile
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from graph_wiki.locks import vault_lock
 
 LOG_FILENAME = "log.md"
 ARCHIVE_DIR = Path("_meta") / "log"
@@ -48,6 +51,10 @@ KNOWN_EVENTS = frozenset(
         "TAG_AUDIT",
         "TAG_NORMALIZE",
         "DAILY-UPDATE",
+        "DELETE_PAGE",
+        "DEDUP",
+        "WIKI_SYNTHESIZE",
+        "WIKI_UPDATE",
     }
 )
 
@@ -219,6 +226,7 @@ def append_event(
     idempotency_key: str | None = None,
     timestamp: str | None = None,
     bare_fields: frozenset[str] = frozenset(),
+    lock_held: bool = False,
 ) -> dict[str, Any]:
     """Append one event atomically, unless ``idempotency_key`` is already recorded.
 
@@ -234,28 +242,32 @@ def append_event(
     month = stamp[:7]
 
     vault = log_path.parent
-    roll_finished_months(vault, current_month=month)
-    previous = _read(log_path)
+    lock = nullcontext() if lock_held else vault_lock(
+        vault, purpose=f"log {event_name}"
+    )
+    with lock:
+        roll_finished_months(vault, current_month=month)
+        previous = _read(log_path)
 
-    if idempotency_key is not None and _recorded_anywhere(
-        vault, log_path, previous, event_name, idempotency_key, fields
-    ):
-        return {
-            "log": str(log_path),
-            "event": event_name,
-            "status": "unchanged",
-            "line": line,
-        }
+        if idempotency_key is not None and _recorded_anywhere(
+            vault, log_path, previous, event_name, idempotency_key, fields
+        ):
+            return {
+                "log": str(log_path),
+                "event": event_name,
+                "status": "unchanged",
+                "line": line,
+            }
 
-    if not previous.strip():
-        text = HEADER + line + "\n"
-    else:
-        # Keep the separator blank line after the heading: when the last line is
-        # the heading (a freshly rolled log), re-emit the empty line too.
-        body = previous.rstrip("\n")
-        separator = "\n\n" if body.rsplit("\n", 1)[-1].startswith("#") else "\n"
-        text = body + separator + line + "\n"
-    _write_atomic(log_path, text)
+        if not previous.strip():
+            text = HEADER + line + "\n"
+        else:
+            # Keep the separator blank line after the heading: when the last line
+            # is the heading (a freshly rolled log), re-emit the empty line too.
+            body = previous.rstrip("\n")
+            separator = "\n\n" if body.rsplit("\n", 1)[-1].startswith("#") else "\n"
+            text = body + separator + line + "\n"
+        _write_atomic(log_path, text)
     return {
         "log": str(log_path),
         "event": event_name,

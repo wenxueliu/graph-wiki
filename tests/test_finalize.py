@@ -118,6 +118,62 @@ def test_index_drops_entries_whose_page_is_gone(tmp_path: Path) -> None:
     assert "ghost" not in rendered
 
 
+def test_index_omits_special_files_in_uninitialized_vault(tmp_path: Path) -> None:
+    index = (
+        "---\ntitle: Wiki Index\n---\n\n# Wiki Index\n\n"
+        "*This index is automatically maintained. Last updated: 2020-01-01T00:00:00Z*\n\n"
+        "## Concepts\n\n"
+    )
+    log = "---\ntitle: Wiki Log\n---\n\n# Wiki Log\n"
+    vault = _vault(tmp_path, index=index, log=log)
+    _page(vault, "alpha", title="Alpha", summary="existing.")
+
+    rendered = render_index(vault, previous=index, timestamp="2026-12-07T00:00:00Z")
+
+    assert "- [[alpha]] — existing." in rendered
+    assert "[[index]]" not in rendered
+    assert "[[log]]" not in rendered
+
+
+def test_index_skips_redirect_stubs(tmp_path: Path) -> None:
+    index = (
+        "---\ntitle: Wiki Index\n---\n\n# Wiki Index\n\n"
+        "*This index is automatically maintained. Last updated: 2020-01-01T00:00:00Z*\n\n"
+        "## Concepts\n\n- [[alpha]] — existing.\n"
+    )
+    vault = _vault(tmp_path, index=index)
+    _page(vault, "alpha", title="Alpha", summary="existing.")
+    (vault / "concepts" / "old-alpha.md").write_text(
+        "---\ntitle: Old Alpha\nredirects_to: \"[[concepts/alpha]]\"\n"
+        "lifecycle: archived\n---\n\nredirect\n",
+        encoding="utf-8",
+    )
+
+    rendered = render_index(vault, previous=index, timestamp="2026-12-07T00:00:00Z")
+
+    assert "- [[alpha]] — existing." in rendered
+    assert "old-alpha" not in rendered
+
+
+def test_index_exclude_omits_live_page_by_slug(tmp_path: Path) -> None:
+    index = (
+        "---\ntitle: Wiki Index\n---\n\n# Wiki Index\n\n"
+        "*This index is automatically maintained. Last updated: 2020-01-01T00:00:00Z*\n\n"
+        "## Concepts\n\n- [[alpha]] — existing.\n"
+    )
+    vault = _vault(tmp_path, index=index)
+    _page(vault, "alpha", title="Alpha", summary="existing.")
+
+    rendered = render_index(
+        vault,
+        previous=index,
+        timestamp="2026-12-07T00:00:00Z",
+        exclude={"alpha"},
+    )
+
+    assert "- [[alpha]]" not in rendered
+
+
 def test_log_event_is_appended_once_per_document() -> None:
     base = "---\ntitle: Wiki Log\n---\n\n# Wiki Log\n"
     once, changed = append_log_event(

@@ -63,12 +63,59 @@ Unsupported formats remain visible and are never silently decoded as text.
 Each pending Ingest Document is dispatched by the parent Agent to one fresh `general-purpose`
 subagent with only its plan binding and frozen wiki context. The worker materializes exactly one
 hash-verified range and treats it as a complete input document. Subagents do not share source bodies
-or model context, so the original file size can never overflow a single session. Writes remain
-serialized to avoid two subagents overwriting the same canonical page.
+or model context, so the original file size can never overflow a single session. Workers write
+disjoint pages in parallel; a write to the same canonical page is serialized by the `page-write`
+compare-and-swap described below.
 
 In the recoverable `wiki-folder-ingest` path, small sources use inline integration while larger
 ranges are extracted through bounded isolated workers into validated Packets. The durable Job owns
 resume, ordering, staged review, and source-level completion.
+
+#### Concurrency and locking
+
+Ingest has one parallel window and one serial tail:
+
+- **Parallel:** context resolution, planning, briefs/outlines, Packet extraction, and page writes
+  whose canonical targets differ. These operations are read-only or touch one page each.
+- **Serial:** two writers for the same canonical page, the special-file/manifest transaction at the
+  end of an ingest, Job planning for one source root, and each `job.json` state transition.
+
+The write boundaries use cross-process advisory locks (`flock` on POSIX, `msvcrt` on Windows), so a
+crashed process cannot leave a stale lock behind:
+
+- `page-write` takes a shared vault lock plus a per-page lock, compares the page's current SHA-256
+  with the hash the worker read, then runs the page gate and replaces the file. Disjoint pages never
+  contend; an exclusive finalize/delete/log-append waits for in-flight page transactions instead of
+  indexing a page that is changing. A disagreement is a conflict (exit 3): the worker must re-read
+  and merge again.
+- The finalize transaction (rebuild `index.md`, append `log.md`, refresh `hot.md`, commit
+  `.manifest.json`) holds one vault write lock for the whole read-modify-write sequence, so the
+  second finalize re-reads the first one's result instead of overwriting its snapshot.
+- Job planning holds a per-source-root plan lock; unit advancement and staged review decisions hold
+  a per-Job lock.
+- Maintenance workflows use the same primitives: `cross-linker`, `tag-taxonomy`, `wiki-dedup`,
+  `wiki-synthesize`, `wiki-update`, and `daily-update` page edits go through `page-write`
+  (`--maintenance` for legacy pages), while `hot.md`, `index.md`, taxonomy, and `.manifest.json`
+  go through `special-write`. `log-append` is already locked, and the manifest remains the last
+  write in dedup/update transactions.
+- Lock files live under `_meta/.locks/` (plus one `.job-state.lock` per Job) and carry diagnostic
+  metadata, but correctness comes from the OS lock, not the metadata.
+
+The concurrency contract is normative:
+
+- **No model calls under a lock.** Page composition, extraction, synthesis, and merge decisions
+  happen before the locked commit; a lock only covers a deterministic file transaction.
+- **No lock outlives a command.** Locks are acquired and released inside one CLI invocation. No
+  workflow holds a lease across steps, model calls, or a human approval gate.
+- **Every shared read-modify-write uses the owning CLI.** Direct edits of pages or special files
+  bypass the contract; the worker and maintenance skills call `page-write`, `special-write`,
+  `log-append`, and the Job state commands instead.
+- **A conflict is never auto-resolved.** Exit `3` requires re-reading the current file, recomputing,
+  and merging again; stale content is never retried.
+- **The manifest is last.** A transaction may leave a recoverable partial state (page/index/log
+  updated, manifest not yet committed), but it must never claim completion before the manifest.
+- **Multi-step atomicity needs a batch CLI.** If a workflow requires all-or-nothing across several
+  steps, put the deterministic apply into one command rather than adding a cross-command lock.
 
 Each page also gets a 1–2 sentence `summary:` in its frontmatter at write time — later queries use this to preview pages without opening them. Queries hide `archived`/`sunset` pages and rank `draft`, `disputed`, and `deprecated` knowledge below settled pages, so disagreement stays visible without dominating results.
 

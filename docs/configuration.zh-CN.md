@@ -124,6 +124,7 @@ patch 或直通来源文本。缺失、空或不可读的 profile 不会阻塞�
 |---|---|---|
 | `OBSIDIAN_VAULT_PATH` | **必填。** 你的 vault 的绝对路径 | — |
 | `GRAPH_WIKI_CONFIG_DIR` | 迁移 `config`、`config.<name>` 与 `WRITING.md` 的位置。读环境变量或最近的 `.env`；相对值以该 `.env` 为基准 | `~/.graph-wiki`；随附 `.env.example` 设为 `.graph-wiki` |
+| `GRAPH_WIKI_LOCK_TIMEOUT_SECONDS` | 写入者等待 vault、page、plan 或 Job 锁的最长秒数，超时即失败 | `120` |
 | `GRAPH_WIKI_REPO` | 本 repo 克隆的位置（由 setup 设置；用于查找 skill/资源） | *自动* |
 | `OBSIDIAN_SOURCES_DIR` | 逗号分隔的来源目录，用于摄取文档 | *（空）* |
 | `OBSIDIAN_MAX_PAGES_PER_INGEST` | 每次摄取最多创建或更新多少个页面 | `15` |

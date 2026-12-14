@@ -107,7 +107,8 @@ graph-wiki quality --baseline "$state/quality-latest.json" \
 ## 写入前门禁
 
 `quality` 在事后度量 vault；`page-check` 则从一开始就阻止可避免的缺陷进入：agent 先把拟定页面写到
-临时文件，通过检查后再写入 vault。
+临时文件，通过检查后再写入 vault。当页面 worker 可能并发时，写入本身走 `page-write`：它在
+per-page lock 下运行同一套门禁，并拒绝已经漂移的 compare-and-swap。
 
 ```bash
 graph-wiki page-check --path concepts/rate-limiting.md --content /tmp/page.md --json

@@ -66,7 +66,12 @@ Pick the top 5 candidates. If the user asked for a specific topic ("synthesize e
 
 ## Step 4: Draft Synthesis Pages
 
-For each top candidate, create a page in `synthesis/` using this template:
+For each top candidate, create a page in `synthesis/`. Capture the target with
+`graph-wiki page-hash "$OBSIDIAN_VAULT_PATH" --path "synthesis/<slug>.md"` (it should be `absent`),
+compose the complete page in a temporary file, then write it through
+`graph-wiki page-write "$OBSIDIAN_VAULT_PATH" --path "synthesis/<slug>.md" --content "<temp-file>" --expect-hash absent`.
+A conflict (exit 3) means another writer created or changed the target: re-read, merge, and retry;
+never overwrite it with the stale draft. Use this template:
 
 ```markdown
 ---
@@ -125,7 +130,7 @@ lifecycle_changed: TIMESTAMP_DATE
 
 ## Step 5: Back-link from Source Pages
 
-For each synthesis page you created, add a link to it from the two (or more) concept pages it synthesizes. In the concept page, add to its `## Related` section:
+For each synthesis page you created, add a link to it from the two (or more) concept pages it synthesizes. Before reading each concept page, capture its base with `page-hash`; after editing, write the complete page through `page-write --maintenance --expect-hash "<base>"`. A conflict (exit 3) means the page changed while you were editing it: re-read and re-apply the back-link. In the concept page, add to its `## Related` section:
 
 ```markdown
 - [[Concept A × Concept B]] — synthesis
@@ -147,14 +152,18 @@ Skipped (consider next time):
 
 ## Step 7: Update Special Files
 
-**`index.md`** — Add entries for all new synthesis pages.
+**`index.md`** — Capture `file-hash` for `index.md`, add entries for all new synthesis pages, then write the complete file with `special-write --path index.md --expect-hash "<base>"`. A conflict (exit 3) means another writer changed the index: re-read and re-apply the entries.
 
-**`log.md`** — Append:
-```
-- [TIMESTAMP] WIKI_SYNTHESIZE pages_scanned=N synthesis_created=M candidates_skipped=K
+**`log.md`** — Do not hand-write the line. Use the deterministic, idempotent command with one run id generated at the start of this invocation and reused on retries:
+
+```bash
+graph-wiki log-append "$OBSIDIAN_VAULT_PATH" --event WIKI_SYNTHESIZE \
+  --field run_id="<run-id>" --field pages_scanned=<N> \
+  --field synthesis_created=<M> --field candidates_skipped=<K> \
+  --idempotency-key "<run-id>"
 ```
 
-**`hot.md`** — Read `$OBSIDIAN_VAULT_PATH/hot.md` (create from the vault setup template if missing). Update **Recent Activity** with what was synthesized — e.g. "Synthesized 5 cross-cutting pages: Caching × Consistency, Testing × Observability, …". Update **Active Threads** with any open questions the synthesis surfaced. Update `updated` timestamp.
+**`hot.md`** — Read `$OBSIDIAN_VAULT_PATH/hot.md` (create from the vault setup template if missing). Update **Recent Activity** with what was synthesized — e.g. "Synthesized 5 cross-cutting pages: Caching × Consistency, Testing × Observability, …". Update **Active Threads** with any open questions the synthesis surfaced. Update `updated` timestamp. Capture `file-hash`, write the complete file with `special-write --path hot.md --expect-hash "<base>"`; on conflict (exit 3), re-read and re-apply the activity/threads changes.
 
 ## Quality Checklist
 

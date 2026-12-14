@@ -103,13 +103,13 @@ steps:
       若 delta.mode=no_change，写 page-write-report.md 标记 no-op，created/updated 均为 0，不修改 vault。
 
       否则严格执行 page-plan.json：
-      1. 只创建 route resolver 返回目标所需的父目录；overview 由 `project_overview` route 生成。existing page 必须先读后 merge，并验证仍在 content_roots，保留 owner fields、lifecycle 与无关内容，不 append project dump。
+      1. 只创建 route resolver 返回目标所需的父目录；overview 由 `project_overview` route 生成。existing page 必须先运行 `graph-wiki page-hash "<vault>" --path "<page>"` 记录 base hash，再读取并 merge，验证仍在 content_roots，保留 owner fields、lifecycle 与无关内容，不 append project dump。
       2. 每个新/更新 page 使用 effective owner schema，并至少维护 title/category/tags/sources/summary/provenance/base_confidence/lifecycle/lifecycle_changed/created/updated。title/summary 用 `>-` folded scalar 和两空格缩进，summary 1-2 句且 <=200 字符。
       3. 新 project-sync page 使用 base_confidence=0.59、lifecycle=draft；existing page 只在 material change 时更新时间与 provenance，不擅自改变 human lifecycle。每页粗算 extracted/inferred/ambiguous；未被 doc/commit/ADR 明说的 rationale 标 ^[inferred]，code/docs 冲突或 migration 并存标 ^[ambiguous]。
       4. sources 中加入 canonical project source id 一次，不假定其目录前缀。按 OBSIDIAN_LINK_FORMAT 生成链接；方向清晰时把同一 `(target,type)` 同步写入 nested `relationships:`、顶层 type-key quoted-wikilink list 与正文 inline `@type` alias，使用标准/owner allowed type，不伪造方向；三种 projection 均不得重复。
       5. overview 链接全部 project-specific pages 和 relevant global pages；为有价值的新链接在 existing targets 增加 reciprocal link，避免机械泛滥。
       6. 只蒸馏知识，不复制代码。先验证 changed pages 的 frontmatter、summary、tags、source、provenance fractions、confidence/lifecycle、relationship targets/types 和 links。
-      7. 写 page-write-report.md，列出 created/updated/omitted、evidence/provenance、link/backlink、validation 与 diff。此时不得更新 manifest/index/log/hot 或 QMD。
+      7. 每页的完整新内容写临时文件后，用 `graph-wiki page-write "<vault>" --path "<page>" --content "<temp-file>" --expect-hash "<base-hash>"` 在 per-page lock 下原子写入；冲突退出 `3` 时重读、重算 base hash、重新 merge，禁止用旧内容重试。写 page-write-report.md，列出 created/updated/omitted、evidence/provenance、link/backlink、validation 与 diff。此时不得更新 manifest/index/log/hot 或 QMD。
     input: page-plan.json + relevant project evidence + target pages
     output: 已验证的 live wiki pages + page-write-report.md；tracking 尚未推进，或 no-change 零写入报告
     check_voting:
@@ -127,11 +127,11 @@ steps:
 
       否则在 page validation 已通过后执行 Update Tracking：
       1. 从实际 page diff 重算 created/updated/pages_in_vault，不能信任过期计划计数。
-      2. 更新 index.md：新增 page 恰好一次，使用当前 summary/tags；已有 entry 必要时同步摘要，不重复。
-      3. 向 log.md 幂等追加一条带 sync_id 的 parseable `WIKI_UPDATE project=<name> pages_updated=X pages_created=Y source_cwd=<canonical>`；重试不能重复。
-      4. 更新 hot.md：保留规定 headings 与最近 3 次 operations；Recent Activity 描述本次同步，Active Threads 反映 ongoing project，Key Takeaways 写最重要架构 insight，更新时间戳；不要只列文件名。
+      2. 更新 index.md：新增 page 恰好一次，使用当前 summary/tags；已有 entry 必要时同步摘要，不重复。写入前 `file-hash index.md` 取 base，完整 index 写临时文件后 `special-write --path index.md --expect-hash <base>`；冲突退出 `3` 时重读重算。
+      3. 向 log.md 幂等追加一条带 sync_id 的 parseable `WIKI_UPDATE`，使用确定性 CLI，不要手写：`graph-wiki log-append "<vault>" --event WIKI_UPDATE --field project="<name>" --field pages_updated=<X> --field pages_created=<Y> --field source_cwd="<canonical>" --idempotency-key "<sync_id>"`；重试同 sync_id 返回 unchanged。
+      4. 更新 hot.md：保留规定 headings 与最近 3 次 operations；Recent Activity 描述本次同步，Active Threads 反映 ongoing project，Key Takeaways 写最重要架构 insight，更新时间戳；不要只列文件名。先 `file-hash hot.md` 取 base，完整内容写临时文件后 `special-write --path hot.md --expect-hash <base>`，冲突退出 `3` 时重读重算。
       5. 准备 manifest.projects[project-name] entry：source_cwd canonical absolute、last_synced timezone-aware、last_commit_synced=current HEAD、pages_in_vault 去重排序。保留 unrelated manifest fields/projects。
-      6. 先验证 pages/index/log/hot 与 candidate manifest；使用 temporary sibling + atomic replacement 最后写 `.manifest.json`，让 tracking commit 可重试。若 source 没有 Git，明确记录 null/适用替代状态，不伪造 SHA。
+      6. 先验证 pages/index/log/hot 与 candidate manifest；manifest 写入前 `file-hash .manifest.json` 取 base，完整 JSON 写临时文件后用 `special-write --path .manifest.json --expect-hash <base>` 作为本事务最后一个永久写；冲突退出 `3` 时重读 manifest、重新合并 entry，再写。若 source 没有 Git，明确记录 null/适用替代状态，不伪造 SHA。
       7. 写 tracking-report.md，记录 counts、special-file locators、manifest entry、atomic order 与验证。
     input: delta.json + page-write-report.md + 最新 manifest/index/log/hot
     output: 幂等 tracking commit + tracking-report.md，或 no-change 零写入

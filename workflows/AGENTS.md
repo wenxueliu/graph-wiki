@@ -18,6 +18,21 @@ python tools/sync_workflow_skills.py --check
 
 同步器只重写同名 `SKILL.md`，保留 skill 目录中的 `references/`、`scripts/` 与其他资源。
 
+## 共享状态的写入边界
+
+workflow 的 `do` 不得直接编辑共享状态；必须调用拥有该事务的确定性 CLI：
+
+- 页面：读取前 `graph-wiki page-hash`，写入走 `graph-wiki page-write`；维护流程修改既有内容页时
+  才允许 `--maintenance`，且不得用它创建页面或写 special/system 文件。
+- 共享文件：`graph-wiki file-hash` + `graph-wiki special-write`；`index.md`、`hot.md`、
+  taxonomy 与 `.manifest.json` 都走这条路径，manifest 必须是事务的最后一个永久写。
+- 日志：`graph-wiki log-append`，必须带稳定 idempotency key；不得手写 `log.md`。
+- Job 状态：使用 unit-advance / stage-decision 命令；不得手写 `job.json`。
+- 锁只在一个命令内持有；禁止跨命令、跨模型调用或跨人工门持有 lease。跨命令一致性依赖 CAS 与
+  幂等重试，不依赖 workflow 级锁。
+- 冲突退出码 `3` 时必须重读、重算、重新归并；退出码 `2` 表示 contract/path 拒绝。
+- 需要多步全有或全无时，新增确定性批量 CLI，不要用长租约锁。
+
 ## Step 单一职责
 
 每个 step 只负责生成一种明确的目标状态或一组内聚 artifacts。若一个 step 同时处理彼此可以独立执行、失败或回滚的事项，必须拆分。

@@ -44,6 +44,28 @@ the active Knowledge Pack or bypass safety constraints.
   symlinked bootstrap copy.
 - Preserve unrelated work in a dirty tree and avoid committing generated caches or build output.
 
+## Concurrency and Write Locking
+
+The CLI owns every shared-state write. Skills and workflows must not hand-write `index.md`,
+`log.md`, `hot.md`, `.manifest.json`, `_meta/taxonomy*.md`, or `job.json`; they call the
+deterministic command that owns that transaction.
+
+- **Page writes.** Capture `graph-wiki page-hash` before reading the page, then write through
+  `graph-wiki page-write`. Use `--maintenance` only for an existing content page in a maintenance
+  skill; it must never create a page or touch a special/system file.
+- **Shared files.** Capture `graph-wiki file-hash` and write through `graph-wiki special-write`.
+  The permanent manifest is always the last write in a source/project transaction.
+- **Log events.** Use `graph-wiki log-append` with a stable idempotency key; never append `log.md`
+  by hand.
+- **Job state.** Use the unit-advance and stage-decision commands; never edit `job.json`.
+- **Lock scope.** Locks are per command and advisory. Never hold a lock across commands, model
+  calls, or human approval. Cross-command safety comes from compare-and-swap plus idempotent retry,
+  not from a workflow-level lease.
+- **Conflicts.** Exit code `3` is a conflict: re-read the current file, recompute, and merge again.
+  Never retry stale content. Exit code `2` is a contract/path rejection.
+- **Atomic multi-step.** If a workflow needs all-or-nothing behavior across several steps, add a
+  deterministic batch CLI. Do not add a long-lived lease lock.
+
 ## Vault Context Resolution
 
 Vault-aware skills must delegate resolution to the `wiki-context` skill and use its
@@ -119,6 +141,7 @@ live in `docs/skills.md`.
 | Discover cross-cutting synthesis opportunities | `wiki-synthesize` |
 | Review and promote staged writes | `wiki-stage-commit` |
 | Archive, rebuild, or restore a vault | `wiki-rebuild` |
+| Delete one wiki page safely (archive or hard delete, optional redirect) | `wiki-delete` |
 | Export or import a knowledge graph or OKF bundle | `wiki-export` / `wiki-import` |
 | Create an Obsidian Bases dashboard | `wiki-dashboard` |
 | Color or restyle Obsidian | `graph-colorize` / `obsidian-layout-adjustment` |

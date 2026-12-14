@@ -147,9 +147,10 @@ document binding：
 输入从整篇压到单节、并让页面与其证据一一对应的关键。同一章节被多页引用时才共享。
 
 
-页面之间没有依赖，可以并行派发；若宿主限制并行度则串行，不要放弃 subagent 改用一个长会话。
-每个 subagent 都是独立短上下文，只写自己那一页，**不更新 index.md / log.md / hot.md**，也不碰
-manifest。
+不同目标页面之间没有依赖，可以并行派发；**同一个 canonical 页面只能有一个写入者**。并发写入同一
+页面由 `page-write` 的 per-page lock + base-hash 比较串行化：后写者收到 conflict 后必须重读并重新
+归并，不能盲写。若宿主限制并行度则串行，不要放弃 subagent 改用一个长会话。每个 subagent 都是独立
+短上下文，只写自己那一页，**不更新 index.md / log.md / hot.md**，也不碰 manifest。
 
 不得使用 `claude -p`、shell worker 或嵌套 subagent；worker skill 本身也不得再派生 subagent。
 若当前会话的 delegation depth 已耗尽而无法派发 subagent，允许 inline 逐页写，但必须仍然每页

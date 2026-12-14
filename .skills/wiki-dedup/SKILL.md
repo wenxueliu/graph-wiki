@@ -200,7 +200,7 @@ The canonical page is the **survivor**. The other page becomes the **secondary**
 
 ### 5b: Merge content into the canonical page
 
-Read both pages. Update the canonical page:
+Capture the base hash of both pages with `page-hash` before reading them. Update the canonical page:
 
 - **`aliases:`** — add secondary page's title and all its aliases (no duplicates)
 - **`tags:`** — merge both tag lists (deduplicate, cap at 5 domain tags + system tags)
@@ -213,6 +213,11 @@ Read both pages. Update the canonical page:
 - **`summary:`** — rewrite to cover the merged scope if the secondary page added new ground
 - **Body content** — merge unique sections and bullets from the secondary page. Do not blindly append — integrate the content. Avoid duplicating claims already present in the canonical page. Use `^[inferred]` markers where synthesis is needed.
 - **`provenance:`** — recompute after merging
+
+Write the complete merged canonical page through
+`page-write --maintenance --expect-hash "<canonical-base>"`. A conflict (exit 3) means the page
+changed while you were merging: re-read it and re-apply the merge; never overwrite it with the stale
+result.
 
 ### 5c: Write a redirect stub at the secondary page path
 
@@ -235,6 +240,9 @@ This page has been merged into [[<canonical page title>]].
 ```
 
 The `redirects_to:` field tells any skill reading this page to follow the redirect rather than treat it as content.
+Write the stub to the existing secondary path through
+`page-write --maintenance --expect-hash "<secondary-base>"` (captured before the merge). A conflict
+means another writer touched the secondary page: re-read and decide whether the merge is still safe.
 
 ### 5d: Rewrite wikilinks vault-wide
 
@@ -249,15 +257,27 @@ Grep the entire vault for any link pointing at the secondary slug:
 - Never rewrite inside the redirect stub itself (that's the one place the old slug should remain legible)
 - Never use `rm` or destructive shell ops — only Edit/Write tools
 - Rewrite one file at a time, verifying each before moving on
+- For each file, capture `page-hash` before reading, then write the complete rewritten file through
+  `page-write --maintenance --expect-hash "<base>"`; on conflict (exit 3), re-read and re-apply the
+  rewrite
 - If a file has zero occurrences, skip it
 
 ### 5e: Update tracking files
 
-**`index.md`** — Remove the secondary page's entry. Update the canonical page's entry with the merged summary.
+**`index.md`** — Capture `file-hash`, remove the secondary page's entry, update the canonical page's
+entry with the merged summary, then write the complete index with `special-write --path index.md
+--expect-hash "<base>"`. On conflict (exit 3), re-read and re-apply the entry changes.
 
-**`.manifest.json`** — For the secondary page's source entries: add `"merged_into": "<canonical node_id>"` to each. For the canonical page: merge in the secondary's `pages_created` and `pages_updated` lists.
+**`.manifest.json`** — Capture `file-hash`, then compose the complete manifest from the current file:
+for the secondary page's source entries add `"merged_into": "<canonical node_id>"`, and for the
+canonical page merge in the secondary's `pages_created`/`pages_updated` lists. Preserve every
+unrelated key and entry, then write it through `special-write --path .manifest.json
+--expect-hash "<base>"`. On conflict, re-read the manifest and re-apply the merge; never write a
+manifest snapshot you read before another writer changed it.
 
-**`hot.md`** — Update Recent Activity: "Merged N duplicate pairs; canonical pages updated."
+**`hot.md`** — Capture `file-hash`, update Recent Activity ("Merged N duplicate pairs; canonical
+pages updated."), then write through `special-write --path hot.md --expect-hash "<base>"`; on
+conflict, re-read and re-apply.
 
 ### 5f: Final check
 
@@ -265,9 +285,15 @@ After all merges, grep the vault for any remaining `[[secondary-slug]]` referenc
 
 ## Step 6: Log
 
-Append to `log.md`:
-```
-- [TIMESTAMP] DEDUP mode=audit|merge|auto-merge pages_scanned=N pairs_found=M merged=X kept_separate=Y needs_review=Z wikilinks_rewritten=W
+Use the deterministic CLI, not a hand-written line, with one run id generated at the start of this
+invocation and reused on retries:
+
+```bash
+graph-wiki log-append "$OBSIDIAN_VAULT_PATH" --event DEDUP \
+  --field run_id="<run-id>" --field mode="audit|merge|auto-merge" \
+  --field pages_scanned=<N> --field pairs_found=<M> --field merged=<X> \
+  --field kept_separate=<Y> --field needs_review=<Z> \
+  --field wikilinks_rewritten=<W> --idempotency-key "<run-id>"
 ```
 
 ## Redirect Stub Handling

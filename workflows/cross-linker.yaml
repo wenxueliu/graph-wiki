@@ -74,8 +74,8 @@ steps:
       执行 cross-linker 的 Pre-write snapshot 与 Apply Links：
 
       1. canonical 比较 vault 与 `git rev-parse --show-toplevel`；只有 vault 自身是 Git root 才 snapshot。clean repo 记录当前 HEAD；dirty repo 必须 `git add -A` 后成功提交 `pre-cross-linker snapshot`。add/commit 失败则在任何 vault 写入前停止。非 standalone Git vault 静默跳过 snapshot。
-      2. 应用 link-plan.json 前重读并校验 source hash/locator，漂移则停止重规划，不能覆盖并发修改。
-      3. 普通 body link 按 OBSIDIAN_LINK_FORMAT 写 inline 或现有/新 `## Related`；markdown link 从编辑文件计算相对 `.md` path。typed edge 则始终写 `[[target|label @type]]`，并同步追加 nested `relationships:` 与顶层 type-key quoted-wikilink list，三处均不得重复。
+      2. 应用 link-plan.json 前对每个将被修改的页面先运行 `graph-wiki page-hash "<vault>" --path "<page>"` 记录 base hash，再重读并校验 source hash/locator；漂移则停止重规划，不能覆盖并发修改。
+      3. 普通 body link 按 OBSIDIAN_LINK_FORMAT 写 inline 或现有/新 `## Related`；markdown link 从编辑文件计算相对 `.md` path。typed edge 则始终写 `[[target|label @type]]`，并同步追加 nested `relationships:` 与顶层 type-key quoted-wikilink list，三处均不得重复。修改后的完整页面写入临时文件，再用 `graph-wiki page-write "<vault>" --path "<page>" --content "<temp-file>" --expect-hash "<base-hash>" --maintenance` 原子写入；不同页面可并行，同一页面冲突时命令退出 `3`，必须重读、重算 base hash 并重做该页修改，禁止用旧内容重试。
       4. 保留 archive/readout/staging/special files；每页验证 YAML、links、targets、placement、无重复和无意正文改动，并比较三种 typed projection 的 canonical `(target,type)` 集合完全一致。
       5. 写 cross-link-apply-report.md，记录 snapshot SHA/skipped reason、changed pages、links、relations 与 diff。此时不更新 tracking/QMD。
     input: link-plan.json + 最新 live pages + Git 状态
@@ -97,7 +97,7 @@ steps:
 
       1. 读取 misc 正文收集 outgoing；用 vault grep 收集 incoming；从 linked page path/project frontmatter 确定项目归属。
       2. affinity[project]=incoming+outgoing，去重并确定 score>=3 的 promotion candidates。
-      3. 仅在数值变化时更新 misc frontmatter affinity，保留其他字段与正文；验证 YAML 和所有 counts。
+      3. 仅在数值变化时更新 misc frontmatter affinity，保留其他字段与正文；读取前用 `page-hash` 记录 base hash，更新后用 `graph-wiki page-write ... --maintenance --expect-hash "<base-hash>"` 原子写入（冲突退出 `3` 时重读重算），再验证 YAML 和所有 counts。
       4. 写 affinity-report.md 与 cross-link-report.md，后者列 links/pages/confidence/placement/types、orphans、promotion candidates、skipped scope。
     input: cross-link-apply-report.md + misc pages + page-registry.json
     output: 更新的 misc affinity + affinity-report.md + cross-link-report.md
@@ -113,7 +113,7 @@ steps:
     do: |
       1. linking-context.md 为 mode=skipped 时，不写 log/hot、不刷新 QMD，写 cross-link-completion.md 记录 `skipped`、run_condition 与 evidence。
       2. 执行模式从实际 diff 重算 pages_scanned、links_added、typed_relations_written、pages_modified、orphans_remaining、misc_affinity_updated、promotion_candidates。
-      3. 执行模式用确定性 CLI 幂等记录，不要手写 log 行：`graph-wiki log-append "<vault>" --event CROSS_LINK --field run_id="<run_id>" --field links_added=<N> --field typed_relations_written=<N> --field pages_modified=<N> --idempotency-key run_id`。时间戳、转义与"是否已记录"全部由该命令负责，重试同 run_id 返回 unchanged。更新 hot.md Recent Activity，保留最近 3 次并更新 timestamp。
+      3. 执行模式用确定性 CLI 幂等记录，不要手写 log 行：`graph-wiki log-append "<vault>" --event CROSS_LINK --field run_id="<run_id>" --field links_added=<N> --field typed_relations_written=<N> --field pages_modified=<N> --idempotency-key run_id`。时间戳、转义与"是否已记录"全部由该命令负责，重试同 run_id 返回 unchanged。更新 hot.md Recent Activity 时先 `page-hash hot.md` 取 base hash，把完整新内容写临时文件后用 `graph-wiki special-write "<vault>" --path hot.md --content "<temp-file>" --expect-hash "<base-hash>"` 加锁写入；冲突退出 `3` 时重读、保留最近 3 次并重算 timestamp，再用新 hash 重试，不要用旧内容覆盖。
       4. 有 live Markdown 修改且 QMD_WIKI_COLLECTION 配置时运行 `${QMD_CLI:-qmd} update`，需要时 embed，并用 ls/get 验证；unset/unavailable/error 单独报告，不回滚 vault。
       5. 写 cross-link-completion.md，若有 snapshot SHA 列出其值与安全回退说明；所有事实与磁盘一致后输出 <promise>done</promise>。
     input: cross-link/affinity reports + log/hot/QMD config

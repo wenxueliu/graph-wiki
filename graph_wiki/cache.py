@@ -43,6 +43,7 @@ from graph_wiki.text_chunker import (
     DEFAULT_TARGET_BUDGET,
 )
 from graph_wiki.knowledge_pack import iter_content_pages
+from graph_wiki.locks import vault_lock
 
 
 class SourceEntry(TypedDict, total=False):
@@ -263,45 +264,46 @@ def update_source(
     updates it, otherwise appends a new one — preserving the manifest's shape
     (dict or list), duplicate-path entries, and any skill-written fields.
     """
-    manifest = _load_raw(vault)
-    sources = manifest.get("sources")
-    current_hash = compute_hash(source_path)
-    now = datetime.now(timezone.utc).isoformat()
+    with vault_lock(vault, purpose=f"cache-update {Path(source_path).name}"):
+        manifest = _load_raw(vault)
+        sources = manifest.get("sources")
+        current_hash = compute_hash(source_path)
+        now = datetime.now(timezone.utc).isoformat()
 
-    if isinstance(sources, list):
-        target: dict | None = None
-        for e in sources:
-            if isinstance(e, dict) and _same_source(
-                e.get("path") or e.get("source_id"), source_path, vault
-            ):
-                target = e
-                break
-        if target is None:
-            target = {"path": str(source_path)}
-            sources.append(target)
-        target["content_hash"] = _format_hash(target.get("content_hash"), current_hash)
-        target["last_ingested"] = now
-        if pages_produced is not None:
-            target["pages_produced"] = pages_produced
-    else:
-        if not isinstance(sources, dict):
-            sources = {}
-        match_key: str | None = None
-        for stored_key in sources:
-            if _same_source(stored_key, source_path, vault):
-                match_key = stored_key
-                break
-        key = match_key if match_key is not None else str(source_path)
-        entry = sources.get(key) if isinstance(sources.get(key), dict) else {}
-        entry["content_hash"] = _format_hash(entry.get("content_hash"), current_hash)
-        entry["last_ingested"] = now
-        if pages_produced is not None:
-            entry["pages_produced"] = pages_produced
-        sources[key] = entry
+        if isinstance(sources, list):
+            target: dict | None = None
+            for e in sources:
+                if isinstance(e, dict) and _same_source(
+                    e.get("path") or e.get("source_id"), source_path, vault
+                ):
+                    target = e
+                    break
+            if target is None:
+                target = {"path": str(source_path)}
+                sources.append(target)
+            target["content_hash"] = _format_hash(target.get("content_hash"), current_hash)
+            target["last_ingested"] = now
+            if pages_produced is not None:
+                target["pages_produced"] = pages_produced
+        else:
+            if not isinstance(sources, dict):
+                sources = {}
+            match_key: str | None = None
+            for stored_key in sources:
+                if _same_source(stored_key, source_path, vault):
+                    match_key = stored_key
+                    break
+            key = match_key if match_key is not None else str(source_path)
+            entry = sources.get(key) if isinstance(sources.get(key), dict) else {}
+            entry["content_hash"] = _format_hash(entry.get("content_hash"), current_hash)
+            entry["last_ingested"] = now
+            if pages_produced is not None:
+                entry["pages_produced"] = pages_produced
+            sources[key] = entry
 
-    manifest["sources"] = sources
-    _atomic_write_manifest(vault, manifest)
-    return current_hash
+        manifest["sources"] = sources
+        _atomic_write_manifest(vault, manifest)
+        return current_hash
 
 
 def update_completed_text_source(
@@ -343,69 +345,70 @@ def update_completed_text_source(
         "strategy": DEFAULT_CHUNK_STRATEGY,
         "options": {},
     }
-    current_hash = compute_hash(source_path)
-    now = datetime.now(timezone.utc).isoformat()
-    manifest = _load_raw(vault)
-    manifest.setdefault("version", 1)
-    sources = manifest.get("sources")
+    with vault_lock(vault, purpose=f"cache-update {Path(source_path).name}"):
+        current_hash = compute_hash(source_path)
+        now = datetime.now(timezone.utc).isoformat()
+        manifest = _load_raw(vault)
+        manifest.setdefault("version", 1)
+        sources = manifest.get("sources")
 
-    if isinstance(sources, list):
-        target: dict | None = None
-        for entry in sources:
-            if isinstance(entry, dict) and _same_source(
-                entry.get("path") or entry.get("source_id"), source_path, vault
-            ):
-                target = entry
-                break
-        if target is None:
-            target = {"path": str(source_path.expanduser().resolve())}
-            sources.append(target)
-    else:
-        if not isinstance(sources, dict):
-            sources = {}
-        match_key = next(
-            (key for key in sources if _same_source(key, source_path, vault)),
-            None,
-        )
-        key = match_key or str(source_path.expanduser().resolve())
-        target = sources.get(key) if isinstance(sources.get(key), dict) else {}
-        sources[key] = target
+        if isinstance(sources, list):
+            target: dict | None = None
+            for entry in sources:
+                if isinstance(entry, dict) and _same_source(
+                    entry.get("path") or entry.get("source_id"), source_path, vault
+                ):
+                    target = entry
+                    break
+            if target is None:
+                target = {"path": str(source_path.expanduser().resolve())}
+                sources.append(target)
+        else:
+            if not isinstance(sources, dict):
+                sources = {}
+            match_key = next(
+                (key for key in sources if _same_source(key, source_path, vault)),
+                None,
+            )
+            key = match_key or str(source_path.expanduser().resolve())
+            target = sources.get(key) if isinstance(sources.get(key), dict) else {}
+            sources[key] = target
 
-    target.update({
-        "content_hash": f"sha256:{current_hash}",
-        "last_ingested": now,
-        "source_type": "text",
-        "chunker_version": chunker_version,
-        "budget": effective_budget,
-        "chunking": effective_chunking,
-        "units_total": units_total,
-        "units_integrated": units_integrated,
-        "pages_created": created,
-        "pages_updated": updated,
-        "pages_produced": produced,
-    })
-    if project is not None:
-        target["project"] = project
+        target.update({
+            "content_hash": f"sha256:{current_hash}",
+            "last_ingested": now,
+            "source_type": "text",
+            "chunker_version": chunker_version,
+            "budget": effective_budget,
+            "chunking": effective_chunking,
+            "units_total": units_total,
+            "units_integrated": units_integrated,
+            "pages_created": created,
+            "pages_updated": updated,
+            "pages_produced": produced,
+        })
+        if project is not None:
+            target["project"] = project
 
-    manifest["sources"] = sources
-    stats = manifest.get("stats") if isinstance(manifest.get("stats"), dict) else {}
-    stats["total_sources_ingested"] = sum(1 for _ in _iter_entries(sources))
+        manifest["sources"] = sources
+        stats = manifest.get("stats") if isinstance(manifest.get("stats"), dict) else {}
+        stats["total_sources_ingested"] = sum(1 for _ in _iter_entries(sources))
 
-    total_pages = 0
-    if vault.exists():
-        for page in iter_content_pages(vault):
-            relative = page.relative_to(vault)
-            if len(relative.parts) == 1 and (
-                page.stem in {"index", "log", "hot", "_insights"}
-                or page.name == "AGENTS.md"
-            ):
-                continue
-            total_pages += 1
-    stats["total_pages"] = total_pages
-    manifest["stats"] = stats
+        total_pages = 0
+        if vault.exists():
+            for page in iter_content_pages(vault):
+                relative = page.relative_to(vault)
+                if len(relative.parts) == 1 and (
+                    page.stem in {"index", "log", "hot", "_insights"}
+                    or page.name == "AGENTS.md"
+                ):
+                    continue
+                total_pages += 1
+        stats["total_pages"] = total_pages
+        manifest["stats"] = stats
 
-    _atomic_write_manifest(vault, manifest)
-    return current_hash
+        _atomic_write_manifest(vault, manifest)
+        return current_hash
 
 
 def hash_file(path: Path) -> str:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from argparse import Namespace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from graph_wiki.ingest_pipeline import (
     create_job,
     create_or_resume_job,
     discover_sources,
+    load_job,
     mark_unit_integrated,
     mark_unit_staged,
     next_pending_unit,
@@ -424,3 +426,33 @@ def test_rejected_staged_artifact_keeps_source_incomplete(tmp_path):
     assert source["status"] == "incomplete"
     assert job["status"] == "incomplete"
     assert source["chunk_plan"]["units_integrated"] == 0
+
+
+def test_stage_decision_cli_advances_under_the_job_lock(tmp_path):
+    from graph_wiki.cli import cmd_text_ingest_stage_decision
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    source_path = tmp_path / "source.md"
+    source_path.write_text("# Heading\n\nbody\n", encoding="utf-8")
+    job_dir, job = create_job(source_path, vault)
+    source = job["sources"][0]
+    unit = source["units"][0]
+    mark_unit_staged(job, source["source_id"], unit["unit_id"], ["_staging/page.md"])
+    write_job(job_dir, job)
+
+    output = tmp_path / "decision.json"
+    code = cmd_text_ingest_stage_decision(
+        Namespace(
+            job=str(job_dir),
+            artifact="_staging/page.md",
+            accept=True,
+            reject=False,
+            output=str(output),
+            pretty=True,
+        )
+    )
+    assert code == 0
+    latest = load_job(job_dir)
+    assert latest["sources"][0]["units"][0]["status"] == "integrated"
+    assert json.loads(output.read_text())["decision"]["accepted"] is True

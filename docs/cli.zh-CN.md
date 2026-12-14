@@ -296,6 +296,50 @@ graph-wiki page-check --path concepts/rate-limiting.md --content /tmp/page.md --
 门禁都会静默回退为全量扫描，所以缓存损坏只花时间，不会改变答案。`_meta/` 是系统区，因此索引本身
 永远不会被计为一个内容页。
 
+### 加锁的页面写入
+
+`page-check` 只判断内容，无法阻止另一个 worker 在检查与写入之间替换同一页面。`page-write` 补上
+这个缺口，也是 ingest worker 写 live 页面的方式：
+
+| 命令 | 作用 |
+|---|---|
+| `page-hash [vault] --path PAGE` | 输出 live 页面的 `sha256:<hex>`，不存在时输出 `absent` |
+| `page-write [vault] --path PAGE --content FILE --expect-hash HASH` | 获取 per-page lock、校验 base hash、运行页面门禁，然后原子替换页面 |
+| `file-hash [vault] --path FILE` | 计算任意 vault 文件（包括 `.manifest.json`）的 hash，不存在时输出 `absent` |
+| `special-write [vault] --path FILE --content FILE --expect-hash HASH` | 对 `hot.md`、`index.md`、`_meta/taxonomy*.md` 与 `.manifest.json` 使用同样的加锁 CAS |
+
+```bash
+base=$(graph-wiki page-hash @research --path concepts/rate-limiting.md)
+graph-wiki page-write @research --path concepts/rate-limiting.md \
+  --content /tmp/page.md --expect-hash "$base"
+```
+
+`--expect-hash` 是必填项：传入**读取页面之前**取得的 hash（新建页面用 `absent`）。写不同页面的
+worker 在共享 vault lock 下可以并行；写同一页面的 worker 由 per-page lock 串行化。finalize、
+delete 与 log append 以排他方式获取同一把 vault lock，因此不会与页面事务交叉。若页面在此期间已
+变化，`page-write` 不写入并以退出码 `3` 返回两个 hash，worker 必须重读并重新归并。page contract
+或 canonical 重复被拒绝时退出码为 `2`。如果上一次写入成功但调用方没拿到结果，重试是幂等的：当前
+hash 等于待写内容的 hash 时返回 `unchanged`，而不是 conflict。当页面 worker 可能并发时，这是唯一
+受支持的 live 页面写入方式。
+
+维护命令（`cross-linker`、`tag-taxonomy`）在 `page-write` 上加 `--maintenance`：per-page lock 与
+CAS 仍然生效，但跳过 page contract 门禁，让历史页面仍可编辑；它拒绝创建页面或触碰 special/system
+文件。这些命令通过 `special-write` 更新 `hot.md`、`index.md` 与 taxonomy：使用 vault write lock
+和同样的 base-hash 校验，而不是裸 edit。`wiki-dedup` 与 `wiki-update` 也用该命令写
+`.manifest.json`：写入前校验 JSON，base hash 由 `file-hash` 取得，且 manifest 仍是工作流中最后
+一个永久写入。
+
+### 写入加锁契约
+
+- `page-write` 是存在并发写入者时唯一受支持的 live 页面写入命令；`--maintenance` 只允许维护
+  skill 编辑既有内容页。
+- `special-write` 拥有 `hot.md`、`index.md`、`_meta/taxonomy*.md` 与 `.manifest.json`；它会校验
+  manifest JSON，并要求 `file-hash` 取得的 base。
+- `log-append`、unit-advance 命令与 `text-ingest-stage-decision` 分别拥有自己的追加/状态事务。
+- 锁只在单个命令内持有。不要试图跨 `page-hash`、模型调用或人工门持锁；应使用 compare-and-swap
+  与重试。
+- 退出码 `3` 表示 base 已变化：重读、重算、重新归并。退出码 `2` 表示 contract 或目标路径被拒绝。
+
 ## 校验页面与来源
 
 | 命令 | 作用 |
@@ -313,6 +357,41 @@ graph-wiki verify-sections /tmp/pageindex/_structure.json --pages concepts/examp
 
 三者都支持 `--json` 与 `--pretty`，并像 `lint` 一样解析 vault。`validate` 与 `verify` 支持
 `--from-stdin`；`verify-sections` 的 `--pages` 仅作为覆盖度提示。
+
+## 删除页面
+
+| 命令 | 作用 |
+|---|---|
+| `delete PAGE [--vault PATH]` | 归档（默认）或永久删除单个 live 知识页面，重建 `index.md`，并向 `log.md` 追加 `DELETE_PAGE` 事件 |
+
+```bash
+graph-wiki delete concepts/rate-limiting --vault ~/brain              # 只打印计划，不写文件
+graph-wiki delete concepts/rate-limiting --vault ~/brain --yes        # 归档并更新 index/log
+graph-wiki delete concepts/rate-limiting --vault ~/brain --yes --hard
+graph-wiki delete concepts/rate-limiting --vault ~/brain --yes \
+  --redirect-to concepts/rate-limit --reason "merged into the canonical concept"
+```
+
+`delete` 只接受 active Knowledge Pack `content_roots` 内的页面。系统文件（`index.md`、`log.md`、
+`AGENTS.md`、`.manifest.json`）与系统区（`_raw/`、`_staging/`、`_archives/`、`_meta/`、
+`.obsidian/` 等）一律拒绝；绝对路径、`..` 穿越、符号链接和 content root 之外的页面同样拒绝。
+本命令永远不会删除源文件。
+
+不加 `--yes` 时只打印精确计划——标题、目标路径、归档位置、入链、当前 `index.md` 条目——并以
+退出码 `0` 结束，不写任何文件。加 `--yes` 后依次执行：
+
+1. 把页面复制到 `_archives/<timestamp>-delete/pages/<path>` 并写入 `delete-meta.json`
+   （sha256、原因、恢复提示）；`--hard` 跳过归档，直接 unlink 页面；
+2. 从 live 页面重建 `index.md`：被删条目消失，owner 手写条目逐字保留；
+3. 向 `log.md` 追加一条 `DELETE_PAGE`，记录页面、模式、归档路径与原因。
+
+`--redirect-to PAGE` 不删除旧路径，而是把正文替换为 redirect stub（`redirects_to` 加
+`lifecycle: archived`），让入链继续可解析；原正文仍会归档。入链只报告、不自动改写。若页面已经
+变更后某步写入失败，命令会恢复页面与 `index.md` 并返回 `status: failed`；`--hard` 在 unlink
+之后失败时如实报告部分失败，不会假装已回滚。
+
+manifest 保留 ingest 历史，因此后续 `ops scan` 仍会把该页记为 `deleted`。退出码：`planned` 或
+`ok` 为 `0`，计划被拒绝或写入失败为 `1`。确认门流程见 [`wiki-delete`](skills.zh-CN.md) skill。
 
 ## Context pack
 
@@ -543,6 +622,7 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 | `text-ingest-report <job>` | 由 Job 与 manifest 事实生成配套的 JSON 与 Markdown 完成报告 |
 | `text-ingest-packet-check <job> <packet>` | 在页面归并前校验 Packet 的 Job/source/unit/path 绑定 |
 | `text-ingest-unit-advance <job> <packet>` | 页面校验通过后，原子推进一个已验证的 direct 或 staged unit |
+| `text-ingest-stage-decision <job> --artifact PATH --accept/--reject` | 在 Job lock 内记录一个 staged 决定并重新推导 Job 汇总 |
 | `text-ingest-inline-check <job>` | 在不创建 Packet 的情况下校验已规划的整源 inline unit 与当前来源哈希 |
 | `text-ingest-inline-advance <job>` | 页面校验通过后，原子推进一个重新验证过的 inline unit |
 | `wiki-context-resolve` | 运行内置的 workflow context 解析器，不依赖当前目录 |

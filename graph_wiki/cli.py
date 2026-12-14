@@ -2539,6 +2539,7 @@ def cmd_text_ingest_packet_check(args: argparse.Namespace) -> int:
 
 
 def cmd_text_ingest_unit_advance(args: argparse.Namespace) -> int:
+    from graph_wiki.locks import job_lock
     from graph_wiki.ingest_pipeline import (
         PipelineContractError,
         mark_unit_integrated,
@@ -2549,33 +2550,34 @@ def cmd_text_ingest_unit_advance(args: argparse.Namespace) -> int:
 
     try:
         job_dir = Path(args.job).expanduser().resolve()
-        job, _packet, source, unit, relative_packet = _load_bound_packet(
-            job_dir, args.packet
-        )
-        write_mode = job.get("write_mode", "direct")
-        if args.mode != write_mode:
-            raise PipelineContractError(
-                f"advance mode {args.mode!r} does not match Job write_mode {write_mode!r}"
+        with job_lock(job_dir, purpose="advance packet unit"):
+            job, _packet, source, unit, relative_packet = _load_bound_packet(
+                job_dir, args.packet
             )
-        if args.mode == "direct":
-            if args.artifact:
-                raise PipelineContractError("direct unit advance does not accept staged artifacts")
-            mark_unit_integrated(
-                job, str(source.get("source_id")), str(unit.get("unit_id")), relative_packet
-            )
-        else:
-            mark_unit_staged(
-                job, str(source.get("source_id")), str(unit.get("unit_id")), args.artifact
-            )
-        write_job(job_dir, job)
-        result = summarize_job(job_dir, job)
-        result["advanced"] = {
-            "source_id": source.get("source_id"),
-            "unit_id": unit.get("unit_id"),
-            "status": unit.get("status"),
-            "packet_path": relative_packet,
-            "artifacts": list(args.artifact),
-        }
+            write_mode = job.get("write_mode", "direct")
+            if args.mode != write_mode:
+                raise PipelineContractError(
+                    f"advance mode {args.mode!r} does not match Job write_mode {write_mode!r}"
+                )
+            if args.mode == "direct":
+                if args.artifact:
+                    raise PipelineContractError("direct unit advance does not accept staged artifacts")
+                mark_unit_integrated(
+                    job, str(source.get("source_id")), str(unit.get("unit_id")), relative_packet
+                )
+            else:
+                mark_unit_staged(
+                    job, str(source.get("source_id")), str(unit.get("unit_id")), args.artifact
+                )
+            write_job(job_dir, job)
+            result = summarize_job(job_dir, job)
+            result["advanced"] = {
+                "source_id": source.get("source_id"),
+                "unit_id": unit.get("unit_id"),
+                "status": unit.get("status"),
+                "packet_path": relative_packet,
+                "artifacts": list(args.artifact),
+            }
         _emit_workflow_json(result, pretty=args.pretty, output=args.output)
     except (OSError, ValueError, json.JSONDecodeError, PipelineContractError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -2623,6 +2625,7 @@ def cmd_text_ingest_inline_check(args: argparse.Namespace) -> int:
 
 
 def cmd_text_ingest_inline_advance(args: argparse.Namespace) -> int:
+    from graph_wiki.locks import job_lock
     from graph_wiki.ingest_pipeline import (
         PipelineContractError,
         mark_unit_integrated,
@@ -2633,35 +2636,70 @@ def cmd_text_ingest_inline_advance(args: argparse.Namespace) -> int:
 
     try:
         job_dir = Path(args.job).expanduser().resolve()
-        job, source, unit = _load_bound_inline_unit(
-            job_dir, args.source_id, args.unit_id
-        )
-        write_mode = job.get("write_mode", "direct")
-        if args.mode != write_mode:
-            raise PipelineContractError(
-                f"advance mode {args.mode!r} does not match Job write_mode {write_mode!r}"
+        with job_lock(job_dir, purpose="advance inline unit"):
+            job, source, unit = _load_bound_inline_unit(
+                job_dir, args.source_id, args.unit_id
             )
-        if args.mode == "direct":
-            if args.artifact:
+            write_mode = job.get("write_mode", "direct")
+            if args.mode != write_mode:
                 raise PipelineContractError(
-                    "direct inline advance does not accept staged artifacts"
+                    f"advance mode {args.mode!r} does not match Job write_mode {write_mode!r}"
                 )
-            mark_unit_integrated(
-                job, str(source.get("source_id")), str(unit.get("unit_id"))
+            if args.mode == "direct":
+                if args.artifact:
+                    raise PipelineContractError(
+                        "direct inline advance does not accept staged artifacts"
+                    )
+                mark_unit_integrated(
+                    job, str(source.get("source_id")), str(unit.get("unit_id"))
+                )
+            else:
+                mark_unit_staged(
+                    job, str(source.get("source_id")), str(unit.get("unit_id")), args.artifact
+                )
+            write_job(job_dir, job)
+            result = summarize_job(job_dir, job)
+            result["advanced"] = {
+                "source_id": source.get("source_id"),
+                "unit_id": unit.get("unit_id"),
+                "status": unit.get("status"),
+                "transport": "inline",
+                "artifacts": list(args.artifact),
+            }
+        _emit_workflow_json(result, pretty=args.pretty, output=args.output)
+    except (OSError, ValueError, PipelineContractError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_text_ingest_stage_decision(args: argparse.Namespace) -> int:
+    from graph_wiki.ingest_pipeline import (
+        PipelineContractError,
+        load_job,
+        record_staging_decision,
+        summarize_job,
+        write_job,
+    )
+    from graph_wiki.locks import job_lock
+
+    try:
+        job_dir = Path(args.job).expanduser().resolve()
+        with job_lock(job_dir, purpose="stage decision"):
+            job = load_job(job_dir)
+            advanced = record_staging_decision(
+                job, args.artifact, accepted=args.accept
             )
-        else:
-            mark_unit_staged(
-                job, str(source.get("source_id")), str(unit.get("unit_id")), args.artifact
-            )
-        write_job(job_dir, job)
-        result = summarize_job(job_dir, job)
-        result["advanced"] = {
-            "source_id": source.get("source_id"),
-            "unit_id": unit.get("unit_id"),
-            "status": unit.get("status"),
-            "transport": "inline",
-            "artifacts": list(args.artifact),
-        }
+            write_job(job_dir, job)
+            result = summarize_job(job_dir, job)
+            result["decision"] = {
+                "artifact": args.artifact,
+                "accepted": bool(args.accept),
+            }
+            result["advanced_units"] = [
+                {"source_id": source_id, "unit_id": unit_id}
+                for source_id, unit_id in advanced
+            ]
         _emit_workflow_json(result, pretty=args.pretty, output=args.output)
     except (OSError, ValueError, PipelineContractError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -2915,6 +2953,38 @@ def _print_page_check(report: dict[str, object]) -> None:
         elif value:
             print(f"{key}: {value}")
     print(f"recommendation: {report['recommendation']}")
+
+
+def _print_delete(report: dict[str, object]) -> None:
+    print(f"graph-wiki delete: {report['status']}")
+    print(f"vault: {report['vault']}")
+    print(f"page: {report['page']}  title: {report['title']}")
+    print(f"mode: {report['mode']}")
+    archive = report.get("archive")
+    if isinstance(archive, dict):
+        print(f"archive: {archive['path']}")
+        print(f"archive meta: {archive['meta']}")
+    redirect = report.get("redirect_to")
+    if redirect:
+        print(f"redirect: [[{redirect}]]")
+    inbound = report.get("inbound_links") or []
+    print(f"inbound links: {len(inbound)}")
+    for item in inbound[:10]:
+        print(f"  - {item['page']} ({item['kind']})")
+    index = report.get("index") or {}
+    if isinstance(index, dict):
+        state = "updated" if index.get("changed") else "unchanged"
+        print(f"index: {state}  entry: {index.get('entry') or '(none)'}")
+    log = report.get("log") or {}
+    if isinstance(log, dict) and log.get("line"):
+        print(f"log: {log['line']}")
+    if report["status"] == "planned":
+        print("no changes written; re-run with --yes to apply")
+    error = report.get("error")
+    if error:
+        print(f"error: {error}", file=sys.stderr)
+    for note in report.get("restore_errors") or []:
+        print(f"restore warning: {note}", file=sys.stderr)
 
 
 def _schema_csv(config: dict[str, str], key: str) -> list[str]:
@@ -3189,6 +3259,158 @@ def cmd_page_check(args: argparse.Namespace) -> int:
     if report["status"] == "fail" or (args.strict and report["status"] == "warn"):
         return 1
     return 0
+
+
+def cmd_page_hash(args: argparse.Namespace) -> int:
+    from graph_wiki.page_write import page_hash
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        value = page_hash(vault, args.path)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({"vault": str(vault), "target": args.path, "hash": value}))
+    else:
+        print(value)
+    return 0
+
+
+def cmd_file_hash(args: argparse.Namespace) -> int:
+    from graph_wiki.page_write import file_hash
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        value = file_hash(vault, args.path)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({"vault": str(vault), "target": args.path, "hash": value}))
+    else:
+        print(value)
+    return 0
+
+
+def cmd_special_write(args: argparse.Namespace) -> int:
+    from graph_wiki.page_write import PageConflict, PageWriteError
+    from graph_wiki.special_write import write_special
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        content = Path(args.content).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read file content: {exc}", file=sys.stderr)
+        return 1
+    try:
+        report = write_special(
+            vault,
+            args.path,
+            content,
+            expect_hash=args.expect_hash,
+        )
+    except PageConflict as exc:
+        payload = {
+            "status": "conflict",
+            "target": exc.relative,
+            "expected_hash": exc.expected,
+            "actual_hash": exc.actual,
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 3
+    except PageWriteError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_page_write(args: argparse.Namespace) -> int:
+    from graph_wiki.page_write import PageConflict, PageWriteError, write_page
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        content = Path(args.content).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read page content: {exc}", file=sys.stderr)
+        return 1
+    try:
+        report = write_page(
+            vault,
+            args.path,
+            content,
+            expect_hash=args.expect_hash,
+            mode=args.mode,
+            check_contract=not args.maintenance,
+        )
+    except PageConflict as exc:
+        payload = {
+            "status": "conflict",
+            "target": exc.relative,
+            "expected_hash": exc.expected,
+            "actual_hash": exc.actual,
+            "error": str(exc),
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2 if args.pretty else None))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 3
+    except PageWriteError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, ensure_ascii=False, indent=2 if args.pretty else None))
+    return 0
+
+
+def cmd_delete(args: argparse.Namespace) -> int:
+    from graph_wiki.page_delete import DeleteError, delete_page
+
+    vault, config, _ = resolve_vault_binding(args.vault)
+    if vault is None:
+        print(
+            "error: vault not configured; pass a path or run graph-wiki setup",
+            file=sys.stderr,
+        )
+        return 1
+    if not vault.is_dir():
+        print(f"error: vault not found: {vault}", file=sys.stderr)
+        return 1
+    link_format = (config.get("OBSIDIAN_LINK_FORMAT") or "").strip()
+    try:
+        report = delete_page(
+            vault,
+            args.page,
+            hard=args.hard,
+            redirect_to=args.redirect_to,
+            reason=args.reason,
+            apply=args.yes,
+            link_format=link_format,
+        )
+    except DeleteError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report, indent=2 if args.pretty else None))
+    else:
+        _print_delete(report)
+    return 0 if report["status"] in ("ok", "planned") else 1
 
 
 def _resolve_command_vault(vault_arg: str | None) -> Path | None:
@@ -4489,6 +4711,19 @@ def build_parser() -> argparse.ArgumentParser:
     tiia.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     tiia.set_defaults(func=cmd_text_ingest_inline_advance)
 
+    tsd = sub.add_parser(
+        "text-ingest-stage-decision",
+        help="record one accepted/rejected staged artifact and advance its Job under the Job lock",
+    )
+    tsd.add_argument("job", help="ingest Job directory")
+    tsd.add_argument("--artifact", required=True, help="stored staging artifact path")
+    decision = tsd.add_mutually_exclusive_group(required=True)
+    decision.add_argument("--accept", action="store_true", help="accept this artifact")
+    decision.add_argument("--reject", action="store_true", help="reject this artifact")
+    tsd.add_argument("--output", help="atomically write the JSON result to this artifact path")
+    tsd.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    tsd.set_defaults(func=cmd_text_ingest_stage_decision)
+
     arc = sub.add_parser(
         "artifacts-create",
         help="create a unique temporary artifact directory for one skill invocation",
@@ -4705,6 +4940,113 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit non-zero on canonical duplicate warnings as well as failures",
     )
     pc.set_defaults(func=cmd_page_check)
+
+    fh = sub.add_parser(
+        "file-hash",
+        help="hash any vault file (or report 'absent') before a locked special write",
+    )
+    fh.add_argument("vault", nargs="?", help="vault path or @name")
+    fh.add_argument("--path", required=True, metavar="FILE", help="vault-relative file path")
+    fh.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    fh.set_defaults(func=cmd_file_hash)
+
+    sw = sub.add_parser(
+        "special-write",
+        help=(
+            "replace hot.md, index.md, a taxonomy file, or .manifest.json under "
+            "the vault lock only if its base hash matches"
+        ),
+    )
+    sw.add_argument("vault", nargs="?", help="vault path or @name")
+    sw.add_argument(
+        "--path",
+        required=True,
+        metavar="FILE",
+        help="hot.md, index.md, _meta/taxonomy*.md, or .manifest.json",
+    )
+    sw.add_argument("--content", required=True, metavar="FILE", help="file with the full new content")
+    sw.add_argument(
+        "--expect-hash",
+        required=True,
+        metavar="HASH",
+        help="'absent' or the sha256:<hex> returned by page-hash",
+    )
+    sw.set_defaults(func=cmd_special_write)
+
+    ph = sub.add_parser(
+        "page-hash",
+        help="hash one live page (or report 'absent') before a locked compare-and-swap write",
+    )
+    ph.add_argument("vault", nargs="?", help="vault path or @name")
+    ph.add_argument("--path", required=True, metavar="PAGE", help="vault-relative page path")
+    ph.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    ph.set_defaults(func=cmd_page_hash)
+
+    pw = sub.add_parser(
+        "page-write",
+        help=(
+            "write one page under a per-page lock only if its current hash matches "
+            "the hash the worker read"
+        ),
+    )
+    pw.add_argument("vault", nargs="?", help="vault path or @name")
+    pw.add_argument("--path", required=True, metavar="PAGE", help="vault-relative page path")
+    pw.add_argument("--content", required=True, metavar="FILE", help="file with the full page body")
+    pw.add_argument(
+        "--expect-hash",
+        required=True,
+        metavar="HASH",
+        help="'absent' for a create, or the sha256:<hex> returned by page-hash",
+    )
+    pw.add_argument(
+        "--mode",
+        choices=("create", "update"),
+        help="expected write mode (default: infer from whether the target exists)",
+    )
+    pw.add_argument(
+        "--maintenance",
+        action="store_true",
+        help=(
+            "edit an existing content page without the page contract gate "
+            "(cross-linker/tag-taxonomy use only)"
+        ),
+    )
+    pw.add_argument("--json", action="store_true", help="emit machine-readable JSON (always JSON here)")
+    pw.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    pw.set_defaults(func=cmd_page_write)
+
+    dl = sub.add_parser(
+        "delete",
+        help=(
+            "archive or permanently remove one live knowledge page, rebuild index.md, "
+            "and append a DELETE_PAGE log event"
+        ),
+    )
+    dl.add_argument("page", metavar="PAGE", help="vault-relative page, e.g. concepts/rate-limiting.md or concepts/rate-limiting")
+    dl.add_argument("--vault", help="vault path or @name (defaults via CWD .env, then global config)")
+    dl.add_argument(
+        "--hard",
+        action="store_true",
+        help="permanently unlink instead of archiving under _archives/ (unrecoverable)",
+    )
+    dl.add_argument(
+        "--redirect-to",
+        metavar="PAGE",
+        help="keep a redirect stub at the old path pointing at this live page",
+    )
+    dl.add_argument(
+        "--reason",
+        default="manual delete",
+        help="reason recorded in the archive metadata and the log event",
+    )
+    dl.add_argument(
+        "--yes",
+        action="store_true",
+        help="apply the plan; without it the command only prints what would change",
+    )
+    dl.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    dl.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    dl.set_defaults(func=cmd_delete)
 
     vl = sub.add_parser(
         "validate",

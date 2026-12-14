@@ -18,6 +18,7 @@ from typing import Any, Iterator
 
 from graph_wiki.batch import SKIP_DIRS
 from graph_wiki.cache import compute_hash
+from graph_wiki.locks import plan_lock
 from graph_wiki.text_chunker import (
     CHUNKER_VERSION,
     DEFAULT_CHUNK_STRATEGY,
@@ -448,42 +449,43 @@ def create_or_resume_job(
         chunk_strategy=chunk_strategy,
         strategy_options=strategy_options,
     )
-    resumable = find_resumable_job(
-        source_root, vault, target_budget=target_budget, hard_budget=hard_budget,
-        min_budget=effective_min_budget, chunk_strategy=chunk_strategy,
-        strategy_options=effective_options,
-        direct_extract_max_bytes=direct_extract_max_bytes,
-        write_mode=write_mode,
-    )
-    if resumable is not None:
-        return resumable[0], resumable[1], True
     root = str(Path(source_root).expanduser().resolve())
-    jobs_root = Path(vault).expanduser().resolve() / JOBS_RELATIVE_DIR
-    if jobs_root.is_dir():
-        for job_file in sorted(jobs_root.glob("*/job.json"), reverse=True):
-            try:
-                previous = load_job(job_file.parent)
-            except PipelineContractError:
-                continue
-            if (
-                previous.get("source_root") == root
-                and previous.get("status") in {"incomplete", "ready_to_commit"}
-            ):
-                previous["status"] = "invalidated"
-                previous["invalidated_reason"] = (
-                    "source path, content hash, chunk settings, chunker version, "
-                    "direct extraction threshold, or write mode changed after planning"
-                )
-                write_job(job_file.parent, previous)
-                break
-    job_dir, job = create_job(
-        source_root, vault, target_budget=target_budget, hard_budget=hard_budget,
-        min_budget=effective_min_budget, chunk_strategy=chunk_strategy,
-        strategy_options=effective_options,
-        direct_extract_max_bytes=direct_extract_max_bytes,
-        write_mode=write_mode,
-    )
-    return job_dir, job, False
+    with plan_lock(vault, root, purpose="text-ingest-plan"):
+        resumable = find_resumable_job(
+            source_root, vault, target_budget=target_budget, hard_budget=hard_budget,
+            min_budget=effective_min_budget, chunk_strategy=chunk_strategy,
+            strategy_options=effective_options,
+            direct_extract_max_bytes=direct_extract_max_bytes,
+            write_mode=write_mode,
+        )
+        if resumable is not None:
+            return resumable[0], resumable[1], True
+        jobs_root = Path(vault).expanduser().resolve() / JOBS_RELATIVE_DIR
+        if jobs_root.is_dir():
+            for job_file in sorted(jobs_root.glob("*/job.json"), reverse=True):
+                try:
+                    previous = load_job(job_file.parent)
+                except PipelineContractError:
+                    continue
+                if (
+                    previous.get("source_root") == root
+                    and previous.get("status") in {"incomplete", "ready_to_commit"}
+                ):
+                    previous["status"] = "invalidated"
+                    previous["invalidated_reason"] = (
+                        "source path, content hash, chunk settings, chunker version, "
+                        "direct extraction threshold, or write mode changed after planning"
+                    )
+                    write_job(job_file.parent, previous)
+                    break
+        job_dir, job = create_job(
+            source_root, vault, target_budget=target_budget, hard_budget=hard_budget,
+            min_budget=effective_min_budget, chunk_strategy=chunk_strategy,
+            strategy_options=effective_options,
+            direct_extract_max_bytes=direct_extract_max_bytes,
+            write_mode=write_mode,
+        )
+        return job_dir, job, False
 
 
 def summarize_job(job_dir: Path, job: dict[str, Any] | None = None) -> dict[str, Any]:

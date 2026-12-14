@@ -112,7 +112,8 @@ duplicate-title groups, oversized pages, and index-cache consistency.
 
 `quality` measures the vault after the fact. `page-check` keeps an avoidable defect out of it in
 the first place: an agent composes the proposed page in a temporary file, checks it, and only then
-writes to the vault.
+writes to the vault. When page workers may run concurrently, the write itself goes through
+`page-write`, which runs this same gate under a per-page lock and refuses a stale compare-and-swap.
 
 ```bash
 graph-wiki page-check --path concepts/rate-limiting.md --content /tmp/page.md --json

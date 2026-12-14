@@ -175,8 +175,8 @@ approved-tag-plan.json（绑定 plan hash 的批准或 no-op）
 
 只执行 approved-tag-plan.json；audit/no-op 模式不写 vault。
 
-1. 修改前读取最新页面与 taxonomy；若 before/hash 已漂移，停止并回到重规划，不覆盖并发修改。
-2. 只改 YAML tags 字段与明确批准的 _meta/taxonomy.md 条目，保留 frontmatter 顺序、正文和无关字段。
+1. 修改前对每个目标页运行 `graph-wiki page-hash "<vault>" --path "<page>"` 记录 base hash，再读取最新页面与 taxonomy；若 before/hash 已漂移，停止并回到重规划，不覆盖并发修改。
+2. 只改 YAML tags 字段与明确批准的 _meta/taxonomy.md 条目，保留 frontmatter 顺序、正文和无关字段。每页的完整新内容写临时文件后用 `graph-wiki page-write "<vault>" --path "<page>" --content "<temp-file>" --expect-hash "<base-hash>" --maintenance` 原子写入；冲突退出 `3` 时重读重算，禁止用旧内容重试。taxonomy 文件先 `page-hash` 取 base hash，用 `graph-wiki special-write "<vault>" --path _meta/taxonomy.md --content "<temp-file>" --expect-hash "<base-hash>"` 加锁写入。
 3. 对每页验证普通标签均 canonical、去重且<=5，visibility 合法且至多一个；taxonomy additions 位于正确 section，alias 无冲突。
 4. 写 tag-apply-report.md 和实际 diff/counts；此时不得更新 log/hot 或 QMD。
 
@@ -209,7 +209,7 @@ approved-tag-plan.json + 最新 pages/taxonomy
 #### 执行
 
 1. 根据 mode 用确定性 CLI 幂等记录，不要手写 log 行：`graph-wiki log-append "<vault>" --event TAG_AUDIT|TAG_NORMALIZE --field plan_id="<plan_id>" --field tags_normalized=<N> --field tags_unknown=<N> --field pages_modified=<N> --field new_tags_added=<N> --idempotency-key plan_id`。重试同 plan_id 返回 unchanged，时间戳与转义由命令负责。
-2. 有 live page/taxonomy 修改时更新 hot.md Recent Activity，保留最近 3 次并更新 frontmatter timestamp；纯 audit 只记录 audit log，不虚报 normalization。
+2. 有 live page/taxonomy 修改时更新 hot.md Recent Activity：先 `page-hash hot.md` 取 base hash，把保留最近 3 次并更新 timestamp 后的完整内容写临时文件，再用 `graph-wiki special-write "<vault>" --path hot.md --content "<temp-file>" --expect-hash "<base-hash>"` 加锁写入；冲突退出 `3` 时重读重算，不要用旧内容覆盖。纯 audit 只记录 audit log，不虚报 normalization。
 3. 仅有 live Markdown 写入且 QMD_WIKI_COLLECTION 已配置时运行 `${QMD_CLI:-qmd} update`，需要时 embed，并以 ls/get 验证；unset/unavailable/error 分别记录且不回滚 Markdown。
 4. 写 tag-taxonomy-completion.md，事实匹配实际 diff、tracking 和 QMD。完成后输出 <promise>done</promise>。
 

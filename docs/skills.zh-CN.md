@@ -2,7 +2,7 @@
 
 # Skills 参考
 
-全部内容都在 [`.skills/`](../.skills/) 下，共 **50 个 skill**。每个 skill 是一个包含 `SKILL.md`
+全部内容都在 [`.skills/`](../.skills/) 下，共 **51 个 skill**。每个 skill 是一个包含 `SKILL.md`
 的目录，当你的请求匹配其 description 时，agent 就会读取它。没有 runtime，没有插件系统，也不需要
 注册步骤。
 
@@ -90,6 +90,7 @@ Agent 历史与网络研究仍使用上表中各自的专用 skill。
 | `wiki-synthesize` | 发现频繁共现却没有 synthesis 页面连接的概念簇，并补齐 | `/wiki-synthesize` |
 | `wiki-stage-commit` | 经逐项人工批准，把 staged 页面或 patch 提升为 live 内容 | `/wiki-stage-commit` |
 | `wiki-rebuild` | 先归档，再执行 snapshot、清空重建准备或恢复旧归档 | `/wiki-rebuild` |
+| `wiki-delete` | 归档或永久删除单个 live 页面，可保留 redirect stub，并重建 index、写日志——执行前必经人工确认 | `/wiki-delete` |
 
 ## 查看与搬运
 

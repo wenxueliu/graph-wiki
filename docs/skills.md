@@ -2,7 +2,7 @@ English | [简体中文](skills.zh-CN.md)
 
 # Skills Reference
 
-Everything lives in [`.skills/`](../.skills/) — **50 skills**, each a folder with a `SKILL.md` the
+Everything lives in [`.skills/`](../.skills/) — **51 skills**, each a folder with a `SKILL.md` the
 agent reads when your request matches its description. There is no runtime, no plugin system, and no
 registration step.
 
@@ -94,6 +94,7 @@ These two build a retrieval index over your raw agent sessions. They write a sid
 | `wiki-synthesize` | Discover concept clusters that co-occur but have no synthesis page, and fill the gap | `/wiki-synthesize` |
 | `wiki-stage-commit` | Promote staged pages or patches to live content after per-item human approval | `/wiki-stage-commit` |
 | `wiki-rebuild` | Archive first, then snapshot, prepare a clean rebuild, or restore a previous archive | `/wiki-rebuild` |
+| `wiki-delete` | Archive or permanently delete one live page, optionally leave a redirect stub, then rebuild the index and log the event behind a human confirmation gate | `/wiki-delete` |
 
 ## Seeing & moving the brain
 

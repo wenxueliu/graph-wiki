@@ -171,11 +171,11 @@ approved-stage-decisions.json（accept/reject/skip 与 conflict overrides）
 
 只执行 approved-stage-decisions.json：
 
-1. 写前重算 staged/target hash；任何未批准 drift 停止，不覆盖并发修改。
-2. accepted new page：再次重算 declared page type 的 route，移除 staged_write metadata，移动到 resolver 返回的 final path，验证 live page 后删除 staging source。
-3. accepted patch：读取 current target，应用 additions/deletions 做 merge 而非 overwrite，更新 updated，验证页面后删除 patch。删除项不精确匹配或 conflict override 缺失即停止。
+1. 写前重算 staged/target hash；对每个 accepted live target 先运行 `graph-wiki page-hash "<vault>" --path "<target>"` 记录 base hash（新建为 `absent`）；任何未批准 drift 停止，不覆盖并发修改。
+2. accepted new page：再次重算 declared page type 的 route，移除 staged_write metadata 后把完整页面写临时文件，用 `graph-wiki page-write "<vault>" --path "<final-target>" --content "<temp-file>" --expect-hash absent` 在 per-page lock 下创建并验证 live page；成功后才删除 staging source。目标已存在或冲突退出 `3` 时停止并按 inventory conflict 处理。
+3. accepted patch：读取 current target 并记录 base hash，应用 additions/deletions 做 merge 而非 overwrite、更新 updated，把完整合并结果写临时文件后用 `graph-wiki page-write "<vault>" --path "<target>" --content "<temp-file>" --expect-hash "<base-hash>"` 写入；冲突退出 `3` 时重读并重新 merge。删除项不精确匹配或 conflict override 缺失即停止；成功验证后删除 patch。
 4. rejected：移动到 _raw/rejected-<category>-<name>，避免覆盖现有 rejected 名；Job-bound 标 artifact rejected、units review_rejected、source/Job incomplete，保留 Packets，绝不写 permanent manifest。
-5. skipped 保持 staged 且 Job awaiting_review。accepted 只有在 live validation 成功后才调用 record_staging_decision(... accepted=true)。
+5. skipped 保持 staged 且 Job awaiting_review。accepted 只有在 live validation 成功后才推进 Job：解析 artifact 的 job_id 定位唯一 Job，调用 `graph-wiki text-ingest-stage-decision "<job-dir>" --artifact "<stored-path>" --accept`（拒绝用 `--reject`）；该命令在 Job lock 内重读 job.json 并原子写回，不要手工编辑 job.json。
 6. 写 stage-apply-report.md，记录每项结果、live validation、moves、diff、Job pending state。此时不推进 source-complete manifest 或 shared tracking。
 
 #### 输入

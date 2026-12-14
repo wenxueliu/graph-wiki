@@ -22,13 +22,14 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Collection
 
 from graph_wiki.frontmatter import frontmatter_block
 from graph_wiki.frontmatter import scalar as frontmatter_scalar
 from graph_wiki.ingest_documents import commit_document, load_document
 from graph_wiki.log_append import LogError, parse_fields, render_event
 from graph_wiki.ingest_pipeline import PipelineContractError
+from graph_wiki.locks import vault_lock
 from graph_wiki.knowledge_pack import active_knowledge_pack, iter_content_pages
 from graph_wiki.validate import validate_text
 
@@ -65,10 +66,18 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _page_meta(vault: Path) -> dict[str, dict[str, str]]:
-    """Return ``{vault-relative path: {title, summary, slug, section}}``."""
+def _page_meta(vault: Path, *, system_paths: frozenset[str] = frozenset()) -> dict[str, dict[str, str]]:
+    """Return ``{vault-relative path: {title, summary, slug, section}}``.
+
+    ``system_paths`` keeps special files such as ``index.md`` and ``log.md``
+    out of the inventory when the vault is uninitialized and the Markdown scan
+    cannot rely on content roots.
+    """
     meta: dict[str, dict[str, str]] = {}
     for path in iter_content_pages(vault):
+        relative = path.relative_to(vault).as_posix()
+        if relative in system_paths:
+            continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -76,9 +85,11 @@ def _page_meta(vault: Path) -> dict[str, dict[str, str]]:
         if not text.startswith("---"):
             continue
         front = frontmatter_block(text)
+        if frontmatter_scalar(front, "redirects_to"):
+            # Redirect stubs keep a path resolvable; they are not content nodes.
+            continue
         title = frontmatter_scalar(front, "title") or path.stem
         summary = frontmatter_scalar(front, "summary")
-        relative = path.relative_to(vault).as_posix()
         meta[relative] = {
             "title": title,
             "summary": summary,
@@ -109,17 +120,23 @@ def render_index(
     previous: str,
     link_format: str = "wikilink",
     timestamp: str | None = None,
+    exclude: Collection[str] = (),
 ) -> str:
     """Rebuild ``index.md`` from live pages, preserving prior entries verbatim.
 
     An entry that already exists keeps its exact line, so owner-curated
     summaries are never regenerated. New pages get a generated line; entries
     whose page is gone are dropped. Section order and any owner-added section
-    survive byte-for-byte.
+    survive byte-for-byte. ``exclude`` omits live pages by slug, which lets a
+    caller rebuild the index as if those pages were already gone.
     """
     pack = active_knowledge_pack(vault, allow_uninitialized=True)
-    meta = _page_meta(vault)
-    live_by_slug = {entry["slug"]: relative for relative, entry in meta.items()}
+    meta = _page_meta(vault, system_paths=pack.system_paths)
+    live_by_slug = {
+        entry["slug"]: relative
+        for relative, entry in meta.items()
+        if entry["slug"] not in exclude
+    }
 
     # Preserve the existing skeleton: everything up to the first "## " heading,
     # then one ordered block per section.
@@ -166,7 +183,7 @@ def render_index(
     order_titles = [title for title, _ in rebuilt]
     known_titles = [title for title in (_section_title(cat) for cat in pack.categories)]
     for relative, entry in sorted(meta.items()):
-        if relative in covered:
+        if relative in covered or entry["slug"] in exclude:
             continue
         title = _section_title(entry["section"]) if entry["section"] else "Other"
         line = _index_line({**entry, "path": relative}, link_format=link_format)
@@ -288,10 +305,47 @@ def finalize_documents(
     pages_updated: list[str] | None = None,
     run_lint: bool = False,
     timestamp: str | None = None,
+    lock_held: bool = False,
 ) -> dict[str, Any]:
-    """Finalize one integrated ingest document and commit it last."""
+    """Finalize one integrated ingest document and commit it last.
+
+    The whole special-file transaction (validate pages, rebuild index, append
+    log, refresh hot, commit manifest) runs under the vault write lock. That is
+    what makes two concurrent finalizes loss-free: the second one re-reads the
+    first one's index/log/manifest instead of overwriting its snapshot.
+    ``lock_held`` is for an enclosing transaction that already owns the lock.
+    """
     plan, document = load_document(plan_path, document_id)
     vault = Path(plan["vault_path"]).expanduser().resolve()
+    if lock_held:
+        return _finalize_documents(
+            plan_path, document_id, document, vault,
+            pages_created=pages_created,
+            pages_updated=pages_updated,
+            run_lint=run_lint,
+            timestamp=timestamp,
+        )
+    with vault_lock(vault, purpose=f"finalize {document_id}"):
+        return _finalize_documents(
+            plan_path, document_id, document, vault,
+            pages_created=pages_created,
+            pages_updated=pages_updated,
+            run_lint=run_lint,
+            timestamp=timestamp,
+        )
+
+
+def _finalize_documents(
+    plan_path: Path,
+    document_id: str,
+    document: dict[str, Any],
+    vault: Path,
+    *,
+    pages_created: list[str] | None = None,
+    pages_updated: list[str] | None = None,
+    run_lint: bool = False,
+    timestamp: str | None = None,
+) -> dict[str, Any]:
     created = list(dict.fromkeys(pages_created or []))
     updated = list(dict.fromkeys(pages_updated or []))
     pages = list(dict.fromkeys(created + updated))
@@ -353,6 +407,7 @@ def finalize_documents(
         document_id,
         pages_created=created,
         pages_updated=updated,
+        lock_held=True,
     )
 
     result: dict[str, Any] = {

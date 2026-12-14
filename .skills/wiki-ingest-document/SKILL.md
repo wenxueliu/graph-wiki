@@ -83,19 +83,31 @@ another worker or subagent.
    Use only the resolver's returned target; never expand `routing.rules.routes` by hand.
 5. **Preserve exact provenance** with `source_path`, `document_id`, source hash, heading path, line
    range, and byte range. Mark inference and unresolved disagreement explicitly.
-6. **Pre-write gate.** Run exactly one check per page after composing the final content:
+6. **Capture the base hash before you read or merge.** Run:
 
    ```bash
-   graph-wiki page-check "<vault>" --path "<target>" --content "<proposed-page>" --json
+   graph-wiki page-hash "<vault>" --path "<target>"
    ```
 
-   `fail` is a hard stop. A `warn` with `duplicate_titles` or `alias_collisions` means the concept
-   already exists — merge into the reported page. Do not add extra gate calls to re-confirm the same
-   content; re-run only after you actually change what you are writing.
-7. **Write atomically** to the target only. Preserve unrelated frontmatter and body. Keep required
-   `title`, `category`, `tags`, `sources`, `created`, `updated` plus whatever the active Pack requires
-   (for the default pack: `summary`, `provenance`, `base_confidence`, `lifecycle`, `lifecycle_changed`,
-   `tier`). Reuse tags from the brief's vocabulary where they fit.
+   It prints `absent` for a create or `sha256:<hex>` for an existing page. Capture it **before**
+   reading the target, so the write can detect another worker merging the same page meanwhile.
+7. **Write under the per-page lock.** Compose the complete page in a temporary file, then run:
+
+   ```bash
+   graph-wiki page-write "<vault>" --path "<target>" --content "<proposed-page>" \
+     --expect-hash "<base-hash>"
+   ```
+
+   This command takes the per-page lock, re-checks the base hash, runs the same contract/duplicate
+   gate as `page-check`, and replaces the file atomically. Two workers on **different** pages never
+   contend; two workers on the **same** page are serialized and the stale one exits `3` (conflict).
+   On conflict: re-read the target, capture a fresh `page-hash`, merge again — never retry the old
+   content. A contract or canonical-duplicate rejection exits `2`; `duplicate_titles` or
+   `alias_collisions` means the concept already exists, so merge into the reported page instead.
+   Preserve unrelated frontmatter and body. Keep required `title`, `category`, `tags`, `sources`,
+   `created`, `updated` plus whatever the active Pack requires (for the default pack: `summary`,
+   `provenance`, `base_confidence`, `lifecycle`, `lifecycle_changed`, `tier`). Reuse tags from the
+   brief's vocabulary where they fit.
 8. **Validate your page** and stop there:
 
    ```bash

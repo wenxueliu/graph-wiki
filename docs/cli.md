@@ -315,6 +315,48 @@ vault is read-only, the gate silently falls back to scanning every page, so a da
 speed and never a different answer. `_meta/` is a system area, so the index is never itself
 counted as a content page.
 
+### Locked page writes
+
+`page-check` only judges content; it cannot stop another worker from replacing the same page
+between the check and the write. `page-write` closes that gap and is what ingest workers use for
+live pages:
+
+| Command | What it does |
+|---|---|
+| `page-hash [vault] --path PAGE` | Print `sha256:<hex>` for a live page, or `absent` |
+| `page-write [vault] --path PAGE --content FILE --expect-hash HASH` | Take the per-page lock, verify the base hash, run the page gate, then replace the page atomically |
+| `file-hash [vault] --path FILE` | Hash any vault file (including `.manifest.json`) or report `absent` |
+| `special-write [vault] --path FILE --content FILE --expect-hash HASH` | The same locked CAS for `hot.md`, `index.md`, `_meta/taxonomy*.md`, and `.manifest.json` |
+
+```bash
+base=$(graph-wiki page-hash @research --path concepts/rate-limiting.md)
+graph-wiki page-write @research --path concepts/rate-limiting.md \
+  --content /tmp/page.md --expect-hash "$base"
+```
+
+`--expect-hash` is required. Pass the value captured **before** reading the page (`absent` for a
+create). Workers writing different pages proceed in parallel under a shared vault lock; workers
+writing the same page are serialized by the per-page lock. Finalize, delete, and log append take the
+same vault lock exclusively, so they cannot interleave with a page transaction. If the page changed
+meanwhile, `page-write` exits `3` without writing and reports both hashes — the worker must re-read
+and merge again. A page-contract or canonical-duplicate rejection exits `2`. A retry after a
+successful but unreported write is idempotent: when the current hash equals the hash of the content
+being written, the command reports `unchanged` instead of a conflict. This is the only supported way
+to write a live page when page workers may run concurrently.
+
+### Write-locking contract
+
+- `page-write` is the only supported live-page writer when another writer may run; `--maintenance`
+  is limited to editing an existing content page in a maintenance skill.
+- `special-write` owns `hot.md`, `index.md`, `_meta/taxonomy*.md`, and `.manifest.json`; it validates
+  manifest JSON and requires a `file-hash` base.
+- `log-append`, the unit-advance commands, and `text-ingest-stage-decision` own their respective
+  append/state transactions.
+- A lock is held only for one command. Do not try to hold one across a page-hash, a model call, or a
+  human approval; use compare-and-swap and retry instead.
+- Exit `3` means the base changed: re-read, recompute, and merge. Exit `2` means the contract or
+  target path was rejected.
+
 ## Validating pages and sources
 
 | Command | What it does |
@@ -331,6 +373,44 @@ graph-wiki verify-sections /tmp/pageindex/_structure.json --pages concepts/examp
 ```
 
 All three accept `--json` and `--pretty`, and resolve their vault the same way `lint` does. `validate` and `verify` accept `--from-stdin`; `verify-sections` takes `--pages` only as a coverage hint.
+
+## Deleting pages
+
+| Command | What it does |
+|---|---|
+| `delete PAGE [--vault PATH]` | Archive (default) or permanently remove one live knowledge page, rebuild `index.md`, and append a `DELETE_PAGE` event to `log.md` |
+
+```bash
+graph-wiki delete concepts/rate-limiting --vault ~/brain              # print the plan; write nothing
+graph-wiki delete concepts/rate-limiting --vault ~/brain --yes        # archive it and update index/log
+graph-wiki delete concepts/rate-limiting --vault ~/brain --yes --hard
+graph-wiki delete concepts/rate-limiting --vault ~/brain --yes \
+  --redirect-to concepts/rate-limit --reason "merged into the canonical concept"
+```
+
+`delete` only accepts pages inside the active Knowledge Pack's `content_roots`. System files
+(`index.md`, `log.md`, `AGENTS.md`, `.manifest.json`) and system areas (`_raw/`, `_staging/`,
+`_archives/`, `_meta/`, `.obsidian/`, ...) are refused, as are absolute paths, `..` traversal,
+symlinks, and pages outside a content root. Source files are never deleted through this command.
+
+Without `--yes` the command prints the exact plan — title, target, archive destination, inbound
+links, and the current `index.md` entry — and exits `0` without writing. With `--yes` it:
+
+1. copies the page to `_archives/<timestamp>-delete/pages/<path>` and writes `delete-meta.json`
+   (sha256, reason, restore hint); `--hard` skips this step and unlinks the page instead;
+2. rebuilds `index.md` from live pages, so the deleted entry disappears while owner-written
+   entries stay verbatim;
+3. appends one `DELETE_PAGE` line to `log.md` with the page, mode, archive path, and reason.
+
+`--redirect-to PAGE` replaces the page body with a redirect stub (`redirects_to` plus
+`lifecycle: archived`) instead of removing it, so inbound links keep resolving; the original body
+is still archived. Inbound links are reported, never rewritten. If a write fails after the page
+changed, the command restores the page and `index.md` and reports `status: failed`; a hard delete
+that already unlinked the page reports the partial failure instead of pretending it rolled back.
+
+The manifest keeps its ingest history, so the page still appears in later `ops scan` reports as
+`deleted`. Exit codes are `0` for `planned` or `ok` and `1` for a rejected plan or failed write.
+See the [`wiki-delete`](skills.md) skill for the confirmation-gated workflow.
 
 ## Context packs
 
@@ -565,6 +645,7 @@ Available for automation, scripting, and debugging. Skills call some of these in
 | `text-ingest-report <job>` | Generate matching JSON and Markdown completion reports from Job and manifest facts |
 | `text-ingest-packet-check <job> <packet>` | Validate one Packet's Job/source/unit/path binding before page integration |
 | `text-ingest-unit-advance <job> <packet>` | Atomically advance one validated direct or staged unit after page validation |
+| `text-ingest-stage-decision <job> --artifact PATH --accept/--reject` | Record one staged decision under the Job lock and re-derive the Job summary |
 | `text-ingest-inline-check <job>` | Validate a planned full-source inline unit and current source hash without a Packet |
 | `text-ingest-inline-advance <job>` | Atomically advance a revalidated inline unit after page validation |
 | `wiki-context-resolve` | Run the bundled workflow context resolver without depending on the current directory |
