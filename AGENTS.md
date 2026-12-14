@@ -43,6 +43,10 @@ the active Knowledge Pack or bypass safety constraints.
 - `CLAUDE.md`, `GEMINI.md`, and `.hermes.md` point to this file. Change this file rather than a
   symlinked bootstrap copy.
 - Preserve unrelated work in a dirty tree and avoid committing generated caches or build output.
+- Install and upgrade the user-facing CLI from PyPI, never from a local checkout. Use
+  `uv tool install --force graph-wiki-skills==<version>` (or `uv tool upgrade graph-wiki-skills`),
+  then verify `graph-wiki --version`. Do not keep an editable or local-path `uv tool` install; use
+  `uv run` or a project venv for source-tree testing.
 
 ## Concurrency and Write Locking
 
