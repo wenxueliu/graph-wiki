@@ -45,11 +45,16 @@ graph-wiki context-pack authentication            # 读取同一个项目 .env
 `trust-check`、`validate`、`verify`、`doctor` 与 `sync`。`@name` profile 也在迁移后的目录内解析，
 因此 `--vault @work` 读取的是项目 `.env` 旁边的 `config.work`。
 
-## 本地图谱查看器
+## 本地图谱查看器与 HTTP API
 
 `graph-wiki serve` 使用与其他命令相同的 vault 解析顺序（`--vault`、`@name`、最近的 `.env`、配置
-目录）。它不需要新的环境变量。绑定地址与端口是每次调用时的参数；见
+目录）。查看器本身不需要新的环境变量。绑定地址与端口是每次调用时的参数；见
 [图谱查看器](viewer.zh-CN.md#快速开始)。
+
+HTTP API 默认关闭，除非 `serve` 以 `--api` 启动。`GRAPH_WIKI_API_TOKEN` 提供写入
+（`--api-write`）以及非 loopback 绑定时所有路由使用的 bearer token；`--api-token` 会覆盖它。
+两者都未设置时，`serve` 会在 `~/.graph-wiki/state/<vault-id>/api/token` 生成一次 token
+（权限 0600）并打印路径。见 [HTTP API](api.zh-CN.md)。
 
 ## Knowledge Pack 与 vault 布局
 
@@ -129,6 +134,7 @@ patch 或直通来源文本。缺失、空或不可读的 profile 不会阻塞�
 | `OBSIDIAN_SOURCES_DIR` | 逗号分隔的来源目录，用于摄取文档 | *（空）* |
 | `OBSIDIAN_MAX_PAGES_PER_INGEST` | 每次摄取最多创建或更新多少个页面 | `15` |
 | `OBSIDIAN_LINK_FORMAT` | `wikilink` → `[[concepts/foo]]`，或 `markdown` → `` [text](path.md) ``。只影响之后的写入——既有内容绝不会被迁移 | `wikilink` |
+| `GRAPH_WIKI_API_TOKEN` | `serve --api` HTTP API 使用的 bearer token。写入与非 loopback 绑定都要求它；`--api-token` 会覆盖 | *（在 state 目录下生成）* |
 | `LINT_SCHEDULE` | 健康检查频率：`daily` \| `weekly` \| `manual` | `weekly` |
 | `WIKI_TOKEN_WARN_THRESHOLD` | `wiki-status` 使用的 token footprint 警告阈值（估算 token，按 4 字符/token 启发式）。`0` 禁用警告 | `100000` |
 

@@ -143,17 +143,24 @@ Pack 不会绕过迁移安全：setup 会直接失败，而不是切换契约。
 
 | 命令 | 作用 |
 |---|---|
-| `serve` | 启动只读的本地 HTTP 图谱查看器（默认 `http://127.0.0.1:8765/`） |
+| `serve` | 启动图谱查看器；`--api` 增加带版本的 HTTP API，`--api-write` 增加需 token 的写入 |
 
 ```bash
 graph-wiki serve --vault ~/brain
 graph-wiki serve --vault ~/brain --port 0 --open
 graph-wiki serve @research --host 0.0.0.0   # 会把 vault 暴露到你的网络；没有鉴权
+graph-wiki serve --api --vault ~/brain      # 在 /api/v1 下提供只读 API
+graph-wiki serve --api-write --vault ~/brain  # 写入需要 bearer token
 ```
 
 页面是给人看的：它绘制 wikilink 图谱，支持按 category/tag/搜索过滤，并显示页面的摘要、链接与原始
 Markdown。它只读取 vault。给 AI 检索时，继续使用 `pack search --engine zvec`、`context-pack`、
 `graph-query` 与 `graph-analyse`。见[图谱查看器](viewer.zh-CN.md)。
+
+HTTP API 是可选能力：`serve --api` 在 `/api/v1` 下提供 query、context pack、lint、图数据、哈希与
+页面读取；`--api-write` 增加页面写入/删除与特殊文件写入，并要求 bearer token（`--api-token` 或
+`GRAPH_WIKI_API_TOKEN`）。这些路由调用与 CLI 相同的确定性函数，包括锁与 compare-and-swap。见
+[HTTP API](api.zh-CN.md)。
 
 ## 查询与 lint
 

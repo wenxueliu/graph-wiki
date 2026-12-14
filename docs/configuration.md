@@ -46,11 +46,16 @@ Every vault-aware command uses the same order: `query`, `context-pack`, `lint`, 
 relocated directory too, so `config.work` next to the project `.env` is what
 `--vault @work` reads.
 
-## Local graph viewer
+## Local graph viewer and HTTP API
 
 `graph-wiki serve` uses the same vault resolution as every other command (`--vault`, `@name`, the
-nearest `.env`, then the config directory). It does not require new environment variables. Bind
+nearest `.env`, then the config directory). The viewer itself needs no environment variables. Bind
 address and port are per-invocation flags; see [Graph Viewer](viewer.md#quick-start).
+
+The HTTP API is off unless `serve` runs with `--api`. `GRAPH_WIKI_API_TOKEN` supplies the bearer
+token used for writes (`--api-write`) and for every route when the bind is non-loopback;
+`--api-token` overrides it. When neither is set, `serve` generates the token once under
+`~/.graph-wiki/state/<vault-id>/api/token` (mode 0600) and prints the path. See [HTTP API](api.md).
 
 ## Knowledge Packs and vault layouts
 
@@ -136,6 +141,7 @@ The deterministic `lint`, `trust-record`, and `trust-check` commands use the sam
 | `OBSIDIAN_SOURCES_DIR` | Comma-separated source directories to ingest documents from | *(empty)* |
 | `OBSIDIAN_MAX_PAGES_PER_INGEST` | Max pages created or updated per ingest | `15` |
 | `OBSIDIAN_LINK_FORMAT` | `wikilink` → `[[concepts/foo]]`, or `markdown` → `` [text](path.md) ``. Affects future writes only — existing content is never migrated | `wikilink` |
+| `GRAPH_WIKI_API_TOKEN` | Bearer token for the `serve --api` HTTP API. Required for writes and for any non-loopback bind; `--api-token` overrides it | *(generated under the state directory)* |
 | `LINT_SCHEDULE` | Health-check frequency: `daily` \| `weekly` \| `manual` | `weekly` |
 
 ### Stable compiled context

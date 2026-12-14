@@ -41,6 +41,10 @@ Ctrl-C to stop
 服务默认只绑定 loopback，且没有鉴权。如果你显式绑定非 loopback 地址，任何能访问该地址的人都能
 读取这个 vault。
 
+`serve` 也可以托管可选的 [HTTP API](api.zh-CN.md)，位于 `/api/v1`。它默认关闭；用 `--api` 开启，
+用 `--api-write` 增加需 token 的写入，并用 `--api-token` / `GRAPH_WIKI_API_TOKEN` 提供或生成
+bearer token。查看器页面不会调用它。
+
 ## 页面能看到什么
 
 - **图谱。** 节点大小按去重后的邻居度数计算，颜色按 category。typed relationship 使用自己的颜色
@@ -217,8 +221,9 @@ graph-wiki ops install-obsidian ~/brain --port 8765
 
 ## 从 agent 读取查看器
 
-这些路由是页面的后端，不是第二套检索 API。能运行 CLI 的本地 agent 仍应使用下一节的检索命令。只有
-当唯一可用的传输方式是 HTTP 时，agent 才读取同一份数据：
+这些路由是页面的后端。能运行 CLI 的本地 agent 仍应使用下一节的检索命令。只有当唯一可用的传输方式
+是 HTTP 时，应优先使用显式的 [HTTP API](api.zh-CN.md)；查看器路由只作为读取图数据与页面正文的
+回退方案：
 
 ```bash
 # 页面候选与结构
@@ -251,7 +256,8 @@ graph-wiki graph-analyse ~/brain
 
 `pack search` 需要带 zvec 索引的 Content Pack；`context-pack` 与 `graph-*` 命令直接读取 vault。
 如果 agent 能运行 CLI，就使用这些命令。查看器的 JSON 主要是页面自己的后端，不是稳定的 AI 检索
-契约。这样只保留一套搜索引擎（zvec / pack 索引），而不是再加一套。
+契约。可选的 [HTTP API](api.zh-CN.md) 才是显式的集成面，它调用同一批函数，不会增加第二套搜索
+引擎。
 
 ## 性能与规模
 

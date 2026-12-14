@@ -152,18 +152,25 @@ marker hashes; it cannot switch Pack names, which requires a content-aware migra
 
 | Command | What it does |
 |---|---|
-| `serve` | Start a read-only local HTTP graph viewer (`http://127.0.0.1:8765/` by default) |
+| `serve` | Start the graph viewer; `--api` adds the versioned HTTP API, `--api-write` adds token-guarded writes |
 
 ```bash
 graph-wiki serve --vault ~/brain
 graph-wiki serve --vault ~/brain --port 0 --open
 graph-wiki serve @research --host 0.0.0.0   # exposes the vault to your network; no auth
+graph-wiki serve --api --vault ~/brain      # read-only API under /api/v1
+graph-wiki serve --api-write --vault ~/brain  # writes need a bearer token
 ```
 
 The page is for humans: it draws the wikilink graph, filters by category/tag/search, and shows a
 page's summary, links, and raw Markdown. It only reads the vault. For AI retrieval, keep using
 `pack search --engine zvec`, `context-pack`, `graph-query`, and `graph-analyse`. See
 [Graph Viewer](viewer.md).
+
+The HTTP API is opt-in: `serve --api` serves `/api/v1` for query, context packs, lint, graph data,
+hashes, and page reads; `--api-write` adds page write/delete and special-file writes behind a bearer
+token (`--api-token` or `GRAPH_WIKI_API_TOKEN`). The routes call the same deterministic functions as
+the CLI, including locks and compare-and-swap. See [HTTP API](api.md).
 
 ## Querying & linting
 

@@ -3776,6 +3776,28 @@ def cmd_serve(args: argparse.Namespace) -> int:
     recording = bool(getattr(args, "ops", False)) or ops_enabled(config)
     if getattr(args, "no_ops", False):
         recording = False
+
+    api_service = None
+    api_enabled = bool(getattr(args, "api", False)) or bool(
+        getattr(args, "api_write", False)
+    )
+    if api_enabled:
+        from graph_wiki.api import build_api_service
+
+        try:
+            api_service = build_api_service(
+                vault,
+                config,
+                write_enabled=bool(getattr(args, "api_write", False)),
+                token=getattr(args, "api_token", None),
+                host=args.host,
+            )
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if api_service.token_path is not None:
+            print(f"api token: {api_service.token_path}", file=sys.stderr)
+
     try:
         return run_server(
             vault,
@@ -3785,6 +3807,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             verbose=args.verbose,
             ops_enabled=recording,
             ops_dir=getattr(args, "ops_dir", None),
+            api=api_service,
         )
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -4147,7 +4170,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sv = sub.add_parser(
         "serve",
-        help="serve a read-only graph viewer for this vault on localhost",
+        help="serve the read-only graph viewer and the opt-in local HTTP API",
     )
     sv.add_argument("--vault", help="override OBSIDIAN_VAULT_PATH for this viewer")
     sv.add_argument(
@@ -4177,6 +4200,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--ops-dir",
         metavar="PATH",
         help="override the operations directory (default: <state>/<vault-id>/ops)",
+    )
+    sv.add_argument(
+        "--api",
+        action="store_true",
+        help="enable the read-only HTTP API under /api/v1",
+    )
+    sv.add_argument(
+        "--api-write",
+        action="store_true",
+        help="enable token-guarded page write/delete routes (implies --api)",
+    )
+    sv.add_argument(
+        "--api-token",
+        metavar="TOKEN",
+        help=(
+            "bearer token for the HTTP API; defaults to GRAPH_WIKI_API_TOKEN "
+            "or a generated token stored outside the vault"
+        ),
     )
     sv.set_defaults(func=cmd_serve)
 

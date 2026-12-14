@@ -1,11 +1,12 @@
-"""Read-only local HTTP server for the graph viewer.
+"""Local HTTP server for the graph viewer and the deterministic API.
 
 The server is intentionally small and stdlib-only: it serves one HTML page,
-its static assets, and the two JSON endpoints that page needs.  It never
-accepts knowledge writes and never lists directories; when operations
-recording is enabled it also accepts token-guarded view events on
-``/api/ops/event`` and appends them outside the vault.  It binds to loopback
-by default.
+its static assets, and the two JSON endpoints that page needs.  When the
+opt-in API is enabled it also serves ``/api/v1`` — read-only retrieval routes,
+plus token-guarded compare-and-swap writes that call the same functions as the
+CLI.  When operations recording is enabled it also accepts token-guarded view
+events on ``/api/ops/event``.  It never lists directories.  It binds to
+loopback by default.
 """
 
 from __future__ import annotations
@@ -25,6 +26,18 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from graph_wiki import __version__
+from graph_wiki.api import (
+    API_POST_PATHS,
+    API_PREFIX,
+    API_WRITE_PATHS,
+    MAX_BODY_BYTES,
+    ApiError,
+    ApiForbidden,
+    ApiNotFound,
+    ApiPayloadTooLarge,
+    ApiService,
+    LOOPBACK_HOSTS,
+)
 from graph_wiki.ops import (
     MAX_EVENT_BYTES,
     OPS_EVENT_PATH,
@@ -42,7 +55,6 @@ from graph_wiki.viewer import (
 )
 
 WEB_ROOT = Path(__file__).with_name("web")
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -105,12 +117,14 @@ class ViewerHTTPServer(ThreadingHTTPServer):
         verbose: bool = False,
         bound_host: str = "127.0.0.1",
         ops: OpsRecorder | None = None,
+        api: ApiService | None = None,
     ) -> None:
         self.service = service
         self.verbose = verbose
         self.bound_host = bound_host
         self.ops = ops
         self.ops_token = ops.token if ops is not None else ""
+        self.api = api
         super().__init__(server_address, handler_class)
 
 
@@ -135,6 +149,10 @@ class ViewerHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self._is_ops_route():
             self._handle_ops_event()
+            return
+        parsed = urlsplit(self.path)
+        if parsed.path.startswith(API_PREFIX):
+            self._handle_api("POST")
             return
         self._method_not_allowed()
 
@@ -303,6 +321,172 @@ class ViewerHandler(BaseHTTPRequestHandler):
             return
         self._respond(HTTPStatus.NO_CONTENT, self._cors_headers(), b"", head=False)
 
+    # -- versioned API ----------------------------------------------------
+
+    def _handle_api(self, method: str) -> None:
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        status, headers, body = self._api_response(method, parsed.path, query)
+        self._respond(status, headers, body, head=False)
+
+    def _api_response(
+        self,
+        method: str,
+        path: str,
+        query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, str], bytes]:
+        api = getattr(self.server, "api", None)
+        if api is None:
+            return (
+                HTTPStatus.NOT_FOUND,
+                {"Cache-Control": "no-store"},
+                _error_body(
+                    "not_found",
+                    "the HTTP API is not enabled; start serve with --api",
+                ),
+            )
+        try:
+            if not self._host_allowed():
+                raise ApiForbidden("unexpected Host header")
+            self._require_api_token(api, path)
+            if method == "GET":
+                return self._api_get(api, path, query)
+            return self._api_post(api, path)
+        except ApiError as exc:
+            return (
+                exc.status,
+                {"Cache-Control": "no-store"},
+                _error_body(exc.code, str(exc)),
+            )
+        except PageNotFound as exc:
+            return (
+                HTTPStatus.NOT_FOUND,
+                {"Cache-Control": "no-store"},
+                _error_body("not_found", str(exc)),
+            )
+        except (ViewerError, ValueError, UnicodeError) as exc:
+            return (
+                HTTPStatus.BAD_REQUEST,
+                {"Cache-Control": "no-store"},
+                _error_body("invalid_request", str(exc)),
+            )
+        except Exception as exc:  # pragma: no cover - defensive boundary
+            if getattr(self.server, "verbose", False):
+                traceback.print_exc()
+            else:
+                print(f"graph-wiki api: {exc}", file=sys.stderr)
+            return (
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"Cache-Control": "no-store"},
+                _error_body("internal_error", "the API could not complete the request"),
+            )
+
+    def _api_get(
+        self,
+        api: ApiService,
+        path: str,
+        query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, str], bytes]:
+        if path == "/api/v1/health":
+            payload: Any = api.health()
+        elif path == "/api/v1/graph":
+            return self._graph_response()
+        elif path == "/api/v1/page":
+            return self._page_response(query)
+        elif path == "/api/v1/hash":
+            payload = api.read_hash(_query_value(query, "target"))
+        elif path == "/api/v1/lint":
+            payload = api.lint(strict_trust=_query_flag(query, "strict_trust"))
+        else:
+            raise ApiNotFound(f"unknown API route: {path}")
+        return (
+            HTTPStatus.OK,
+            {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            },
+            _json_bytes(payload),
+        )
+
+    def _api_post(
+        self,
+        api: ApiService,
+        path: str,
+    ) -> tuple[int, dict[str, str], bytes]:
+        if path not in API_POST_PATHS:
+            raise ApiNotFound(f"unknown API route: {path}")
+        payload = self._read_json_body()
+        if path == "/api/v1/query":
+            result = api.query(payload)
+        elif path == "/api/v1/context-pack":
+            result = api.context_pack(payload)
+        elif path == "/api/v1/pages/write":
+            result = api.page_write(payload)
+        elif path == "/api/v1/pages/delete":
+            result = api.page_delete(payload)
+        else:
+            result = api.special_write(payload)
+        return (
+            HTTPStatus.OK,
+            {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            },
+            _json_bytes(result),
+        )
+
+    def _require_api_token(self, api: ApiService, path: str) -> None:
+        if path in API_WRITE_PATHS and not api.write_enabled:
+            # The service reports the clearer "writes are disabled" error;
+            # there is no write path to guard yet.
+            return
+        required = path in API_WRITE_PATHS or self.server.bound_host not in LOOPBACK_HOSTS
+        if not required:
+            return
+        if not api.token:
+            raise ApiForbidden("the API token is not configured")
+        header = (self.headers.get("Authorization") or "").strip()
+        scheme, _, supplied = header.partition(" ")
+        if scheme.lower() != "bearer" or not supplied.strip():
+            raise ApiForbidden("a bearer token is required")
+        if not hmac.compare_digest(supplied.strip(), api.token):
+            raise ApiForbidden("invalid API token")
+
+    def _read_json_body(self) -> dict[str, Any]:
+        media_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            raise ApiError(
+                "Content-Type must be application/json",
+                code="unsupported_media_type",
+                status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+            )
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise ApiError(
+                "Content-Length is required",
+                code="length_required",
+                status=HTTPStatus.LENGTH_REQUIRED,
+            )
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            raise ApiError("invalid Content-Length") from exc
+        if length <= 0:
+            raise ApiError("request body is required")
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            raise ApiPayloadTooLarge(
+                f"request body is larger than {MAX_BODY_BYTES} bytes"
+            )
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError) as exc:
+            raise ApiError("request body must be valid JSON") from exc
+        if not isinstance(payload, dict):
+            raise ApiError("request body must be a JSON object")
+        return payload
+
     def _dispatch(self) -> tuple[int, dict[str, str], bytes]:
         if not self._host_allowed():
             return (
@@ -319,6 +503,8 @@ class ViewerHandler(BaseHTTPRequestHandler):
             return self._graph_response()
         if path == "/api/page":
             return self._page_response(query)
+        if path.startswith(API_PREFIX):
+            return self._api_response("GET", path, query)
         if path in STATIC_ROUTES:
             return self._static_response(path)
         if path == "/favicon.ico":
@@ -456,6 +642,15 @@ class ViewerHandler(BaseHTTPRequestHandler):
         return etag in header
 
 
+def _query_value(query: dict[str, list[str]], key: str, default: str = "") -> str:
+    values = query.get(key) or []
+    return (values[0] if values else default).strip()
+
+
+def _query_flag(query: dict[str, list[str]], key: str) -> bool:
+    return _query_value(query, key).lower() in {"1", "true", "yes", "on"}
+
+
 def _json_bytes(payload: Any) -> bytes:
     return json.dumps(
         payload, ensure_ascii=False, separators=(",", ":")
@@ -478,6 +673,7 @@ def make_server(
     verbose: bool = False,
     refresh_interval: float = 1.0,
     ops: OpsRecorder | None = None,
+    api: ApiService | None = None,
 ) -> tuple[ViewerHTTPServer, GraphService]:
     """Create (but do not start) a viewer server bound to *host*:*port*."""
     service = GraphService(vault, refresh_interval=refresh_interval)
@@ -488,6 +684,7 @@ def make_server(
         verbose=verbose,
         bound_host=host,
         ops=ops,
+        api=api,
     )
     return server, service
 
@@ -513,8 +710,9 @@ def run_server(
     refresh_interval: float = 1.0,
     ops_enabled: bool = False,
     ops_dir: str | Path | None = None,
+    api: ApiService | None = None,
 ) -> int:
-    """Run the viewer until interrupted."""
+    """Run the viewer (and the opt-in API) until interrupted."""
     recorder = None
     if ops_enabled:
         try:
@@ -529,6 +727,7 @@ def run_server(
             verbose=verbose,
             refresh_interval=refresh_interval,
             ops=recorder,
+            api=api,
         )
     except OSError as exc:
         raise RuntimeError(f"cannot bind {host}:{port}: {exc}") from exc
@@ -536,6 +735,10 @@ def run_server(
     url = _display_url(server)
     print(f"graph-wiki viewer: {url}", flush=True)
     print(f"vault: {Path(vault).expanduser().resolve()}", flush=True)
+    if api is not None:
+        mode = "read-write" if api.write_enabled else "read-only"
+        auth = "bearer token" if api.token else "loopback, no token"
+        print(f"api: {url}api/v1 ({mode}; {auth})", flush=True)
     if recorder is not None:
         print(f"operations: recording to {recorder.paths.ops}", flush=True)
         print(f"operations event endpoint: {OPS_EVENT_PATH} (token in {recorder.paths.token})", flush=True)

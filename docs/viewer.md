@@ -43,6 +43,10 @@ Open the URL, or pass `--open` to launch the default browser.
 The server binds to loopback by default and has no authentication. If you explicitly bind a
 non-loopback address, anyone who can reach that address can read the vault.
 
+`serve` can also host the opt-in [HTTP API](api.md) under `/api/v1`. It is off by default; enable it
+with `--api`, add token-guarded writes with `--api-write`, and supply or generate a bearer token with
+`--api-token` / `GRAPH_WIKI_API_TOKEN`. The viewer page never calls it.
+
 ## What the page shows
 
 - **Graph.** Nodes are sized by unique-neighbour degree and coloured by category. Typed
@@ -229,9 +233,10 @@ stored. See [Operational metrics](operations.md) for the full model and
 
 ## Reading the viewer from an agent
 
-These routes are the page's backend, not a second retrieval API. A local agent that can run the CLI
-should still use the retrieval commands in the next section. When the only available transport is
-HTTP, an agent can read the same data:
+These routes are the page's backend. A local agent that can run the CLI should still use the
+retrieval commands in the next section. When the only available transport is HTTP, prefer the
+explicit [HTTP API](api.md); the viewer routes remain a fallback for reading graph data and page
+bodies:
 
 ```bash
 # Page candidates and structure
@@ -265,8 +270,9 @@ graph-wiki graph-analyse ~/brain
 
 `pack search` expects a Content Pack with a zvec index; `context-pack` and the `graph-*` commands
 read the vault directly. If an agent can run the CLI, use those commands. The viewer's JSON is
-primarily the page's own backend; it is not a stable AI retrieval contract. This keeps one search
-engine (zvec / the pack index) instead of adding a second one.
+primarily the page's own backend; it is not a stable AI retrieval contract. The opt-in
+[HTTP API](api.md) is the explicit integration surface, and it calls the same functions rather than
+adding a second search engine.
 
 ## Performance and scale
 
