@@ -90,6 +90,8 @@ console script 不在 PATH 时使用等价的 `python3 -m graph_wiki wiki-contex
 
 `wiki-context.json` 是唯一 canonical result，`wiki-context.md` 只从同一 result 渲染、不得独立推导或补充事实；三者保持同一批 artifact 写入。
 
+`collect_vault` 的 `vault-input.json` 与本命令可在同一次 shell 调用中完成（先写 input，再运行 resolver）；不要为两步分别等待一轮模型往返。
+
 #### 输入
 
 vault-input.json + 调用方传入的 source_cwd、requested_keys、optional_reads、setup_mode

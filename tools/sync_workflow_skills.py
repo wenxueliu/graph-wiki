@@ -29,6 +29,7 @@ TOP_LEVEL_KEYS = {
     "artifacts_dir",
     "manual_step",
     "adversarial_check",
+    "references",
     "steps",
 }
 STEP_KEYS = {
@@ -133,6 +134,58 @@ def _parse_step(lines: list[str], path: Path) -> dict[str, Any]:
     return step
 
 
+def _parse_references(workflow_text: str, path: Path) -> dict[str, str]:
+    """Parse top-level ``references:`` entries into ``{relative_name: text}``.
+
+    Each entry is a literal block scalar under a two-space name. Files are
+    written below the generated skill's ``references/`` directory and loaded
+    only when a workflow step explicitly points at them.
+    """
+    lines = workflow_text.splitlines()
+    try:
+        start = lines.index("references:") + 1
+    except ValueError:
+        return {}
+    references: dict[str, str] = {}
+    index = start
+    while index < len(lines):
+        line = lines[index]
+        if line and not line.startswith(" "):
+            break
+        if not line.strip():
+            index += 1
+            continue
+        match = re.match(r"^  ([A-Za-z0-9_.\-/]+):\s*\|\s*$", line)
+        if not match:
+            raise ValueError(f"{path}: unsupported references syntax: {line!r}")
+        name = match.group(1)
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or relative.suffix != ".md":
+            raise ValueError(f"{path}: invalid reference name: {name!r}")
+        index += 1
+        block: list[str] = []
+        while index < len(lines):
+            content = lines[index]
+            if content.startswith("    "):
+                block.append(content[4:])
+                index += 1
+            elif not content.strip():
+                block.append("")
+                index += 1
+            else:
+                break
+        references[name] = "\n".join(block).rstrip("\n")
+    return references
+
+
+def _render_reference(name: str, text: str) -> str:
+    return (
+        f"<!-- BEGIN GENERATED REFERENCE: {name} -->\n"
+        f"{text.strip()}\n"
+        f"<!-- END GENERATED REFERENCE: {name} -->\n"
+    )
+
+
 def parse_workflow(workflow_text: str, path: Path) -> dict[str, Any]:
     """Parse the intentionally small workflow schema without a runtime YAML dependency."""
     lines = workflow_text.splitlines()
@@ -172,7 +225,7 @@ def parse_workflow(workflow_text: str, path: Path) -> dict[str, Any]:
         r"  timeout_ms:\s*(?P<timeout>\d+)\n"
         r"  system_prompt:\s*\|\n"
         r"(?P<prompt>(?:(?:    .*|)\n)+?)"
-        r"(?=\nsteps:)",
+        r"(?=\n[a-z_]+:)",
         workflow_text,
         re.MULTILINE,
     )
@@ -196,6 +249,7 @@ def parse_workflow(workflow_text: str, path: Path) -> dict[str, Any]:
         "manual_steps": manual_steps,
         "audit_timeout_ms": int(audit_match.group("timeout")),
         "audit_prompt": _dedent_block(audit_match.group("prompt").splitlines(), 4),
+        "references": _parse_references(workflow_text, path),
         "steps": steps,
     }
 
@@ -270,6 +324,13 @@ def render_skill(workflow_path: Path) -> str:
     ]
     if workflow["manual_steps"]:
         body.append("- 人工审批步骤：" + "、".join(f"`{item}`" for item in workflow["manual_steps"]) + "。")
+    if workflow["references"]:
+        body.append("## 按需读取的 references")
+        body.append(
+            "以下文件只在对应步骤明确要求时读取；典型情况是 strict 模式，不要把内容预加载进 fast 路径。"
+        )
+        for reference_name in sorted(workflow["references"]):
+            body.append(f"- `references/{reference_name}`")
     body.extend(
         [
             "## 独立验收规则",
@@ -302,32 +363,49 @@ def expected_skills() -> dict[Path, str]:
     }
 
 
+def expected_references() -> dict[Path, str]:
+    expected: dict[Path, str] = {}
+    for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yaml")):
+        if workflow_path.stem in CURATED_SKILLS:
+            continue
+        workflow = parse_workflow(
+            workflow_path.read_text(encoding="utf-8"), workflow_path
+        )
+        for name, text in workflow["references"].items():
+            expected[
+                SKILLS_DIR / workflow_path.stem / "references" / name
+            ] = _render_reference(name, text)
+    return expected
+
+
 def check() -> list[str]:
     errors: list[str] = []
     for name in sorted(CURATED_SKILLS):
         skill_path = SKILLS_DIR / name / "SKILL.md"
         if not skill_path.is_file():
             errors.append(f"missing curated skill: {skill_path.relative_to(ROOT)}")
-    for skill_path, expected in expected_skills().items():
-        relative = skill_path.relative_to(ROOT)
-        if not skill_path.is_file():
-            errors.append(f"missing: {relative}")
-            continue
-        actual = skill_path.read_text(encoding="utf-8")
-        if actual != expected:
-            errors.append(f"out of sync: {relative}")
+    for mapping in (expected_skills(), expected_references()):
+        for skill_path, expected in mapping.items():
+            relative = skill_path.relative_to(ROOT)
+            if not skill_path.is_file():
+                errors.append(f"missing: {relative}")
+                continue
+            actual = skill_path.read_text(encoding="utf-8")
+            if actual != expected:
+                errors.append(f"out of sync: {relative}")
     return errors
 
 
 def sync() -> list[Path]:
     changed: list[Path] = []
-    for skill_path, expected in expected_skills().items():
-        actual = skill_path.read_text(encoding="utf-8") if skill_path.exists() else None
-        if actual == expected:
-            continue
-        skill_path.parent.mkdir(parents=True, exist_ok=True)
-        skill_path.write_text(expected, encoding="utf-8")
-        changed.append(skill_path)
+    for mapping in (expected_skills(), expected_references()):
+        for skill_path, expected in mapping.items():
+            actual = skill_path.read_text(encoding="utf-8") if skill_path.exists() else None
+            if actual == expected:
+                continue
+            skill_path.parent.mkdir(parents=True, exist_ok=True)
+            skill_path.write_text(expected, encoding="utf-8")
+            changed.append(skill_path)
     return changed
 
 
@@ -350,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(error, file=sys.stderr)
                 print("run: python tools/sync_workflow_skills.py", file=sys.stderr)
                 return 1
-            pair_count = len(expected_skills()) + len(CURATED_SKILLS)
+            pair_count = len(expected_skills()) + len(expected_references()) + len(CURATED_SKILLS)
             print(f"workflow/skill parity OK ({pair_count} pairs)")
             return 0
 
@@ -362,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
             for error in errors:
                 print(error, file=sys.stderr)
             return 1
-        pair_count = len(expected_skills()) + len(CURATED_SKILLS)
+        pair_count = len(expected_skills()) + len(expected_references()) + len(CURATED_SKILLS)
         print(f"workflow/skill parity OK ({pair_count} pairs)")
         return 0
     except (OSError, ValueError) as exc:

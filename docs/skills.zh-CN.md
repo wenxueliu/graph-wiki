@@ -57,11 +57,20 @@ Agent 历史与网络研究仍使用上表中各自的专用 skill。
 
 | Skill | 作用 | Slash command |
 |---|---|---|
-| `wiki-query` | 只读地从当前已编译 wiki（live vault）给出带引用的回答——依次走 GraphRAG、索引、QMD、局部正文与多跳 typed graph；小库直接整页读取相关页，gap 问题走覆盖扫描，无依据的预设一律拒绝回答；`WIKI_RETRIEVAL_MODE=pinned` 时改从发布 pack 回答 | `/wiki-query` |
+| `wiki-query` | 只读地从当前已编译 wiki（live vault）给出带引用的回答——默认 **fast** 模式使用 GraphRAG pre-pass、最多 3 个候选、最小 artifacts 与随 skill 安装的确定性校验脚本；`--strict` 才恢复完整证据链、QMD/索引排名与独立审计；小库直接整页读取相关页，gap 问题走覆盖扫描，无依据的预设一律拒绝；`WIKI_RETRIEVAL_MODE=pinned` 时改从发布 pack 回答 | `/wiki-query [--strict]` |
 | `wiki-narrate` | 针对某个主题生成带引用的简报、通俗解释或渐进式讲解 | `/wiki-narrate <topic>` |
 | `wiki-digest` | 以简报形式总结你在一天、一周或一个月里学到了什么 | `/wiki-digest [period]` |
 | `wiki-context-pack` | 为下游 agent 或任务生成受 token 限制、可直接引用的上下文切片 | `/wiki-context-pack` |
 | `memory-bridge` | 按产出工具浏览并对比已编译的知识 | `/memory-bridge` |
+
+`/wiki-query` 默认走 fast：读取 graph pre-pass、最多 3 个 `should_read` 页面，生成最小
+artifacts，并由 `scripts/query_check.py` 做确定性验收。`graph-wiki query-prepare` 把机械准备
+（invocation 清理、query id、GraphRAG pre-pass、shape/scale 与答辩前 artifacts）合并成一条命令和
+一份紧凑 brief；`graph-wiki page-sections` 返回精确行范围的锚定章节而不是整页；`graph-wiki query-finish`
+校验 artifacts、幂等追加唯一 QUERY 行、带日志重新校验并写出完成报告。需要完整证据链与独立语义审计时，
+在问题前加 `--strict`（例如 `/wiki-query --strict "有什么变化？"`）。strict 专用规则放在 skill 的
+`references/strict.md`，只在 `--strict` 时加载，因此默认 fast 提示保持紧凑。两种模式都保留 citations、
+lifecycle 标注、visibility 规则与唯一一次 QUERY 日志追加。
 
 ## 找回过去的会话
 

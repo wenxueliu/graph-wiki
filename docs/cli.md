@@ -629,7 +629,10 @@ Available for automation, scripting, and debugging. Skills call some of these in
 |---|---|
 | `graph-query <vault> <question>` | Answer from the wikilink index without reading page bodies |
 | `query-id <question>` | Derive the stable `QUERY` log id for one question (routing token and whitespace normalized; no vault access) |
+| `query-prepare --artifacts <dir>` | Clean a live invocation, derive the query id, run the GraphRAG pre-pass, and write `query-profile.json`/`query-context.md`/`graph-prepass.json` (fast mode also `candidate-evidence.json`) without opening page bodies |
 | `query-log-check --vault <vault>` | Validate appended `QUERY` lines: format, enums, duplicate ids; `--verify-ids` also recomputes each id from its question |
+| `query-finish --artifacts <dir>` | Validate the query artifacts, append the unique `QUERY` line idempotently, revalidate with the log, and write `query-completion.md` |
+| `page-sections <pages...>` | Extract anchored Markdown sections with exact line ranges for targeted page reads |
 | `graph-analyse <vault>` | God nodes, communities, surprising connections — pure Python, no extra dependencies |
 | `graph <vault> <subcommand>` | NetworkX graph queries: `paths`, `neighbors`, `centrality`, `tag-subgraph`, `communities`, `stats` (needs `pip install graph-wiki-skills[graph]`) |
 | `batch-plan <vault> <source_dir>` | Split a source directory into parallel-ingest batches, skipping unchanged files |
@@ -664,7 +667,10 @@ Available for automation, scripting, and debugging. Skills call some of these in
 ```bash
 graph-wiki graph-query /path/to/vault "transformer architecture" --pretty
 graph-wiki query-id "/wiki-query claude video 的执行流程"
+graph-wiki query-prepare --invocation "/wiki-query transformer architecture" --artifacts /tmp/query-run --pretty
+graph-wiki page-sections concepts/transformer.md --vault /path/to/vault --term transformer --max-sections 3 --pretty
 graph-wiki query-log-check --vault /path/to/vault --verify-ids --pretty
+graph-wiki query-finish --vault /path/to/vault --artifacts /tmp/query-run --pretty
 graph-wiki graph-analyse /path/to/vault --top 30 --pretty
 graph-wiki graph /path/to/vault centrality --method pagerank --top 20 --pretty
 graph-wiki graph /path/to/vault paths --from concepts/rate-limiting --to entities/nginx --max-len 4
@@ -740,6 +746,23 @@ every planned unit. The default `adaptive_sections` strategy merges short adjace
 object and `--strategy-options-file` accepts the same object from a file. Raising the hard maximum
 requires the explicit `--allow-unsafe-hard-budget` override. `text-chunk-read` writes the exact
 range without adding a newline and fails if the source changed after planning.
+
+`query-prepare` and `query-finish` are the deterministic bookends of the live
+`wiki-query` fast path. Preparations read the resolved `wiki-context.json` in the
+artifacts directory (the wiki-context resolver must have run first), clean routing
+tokens, derive the stable query id, run the GraphRAG pre-pass before any page body
+is opened, apply the documented shape/scale constants, and print one compact JSON
+brief instead of repeating the full context. Fast mode writes the candidate set
+from `should_read` (limit 3); pinned retrieval keeps its separate pack-search path.
+`query-finish` first runs `scripts/query_check.py` without the log and refuses to
+append on failure, then appends the unique `QUERY` line with the field name
+`query_id` as its idempotency key, reruns the check with `--expect-logged`, runs
+`query-log-check --verify-ids`, and writes `query-completion.md`. An existing
+`QUERY` line for the same deterministic id is never duplicated; if its fields do
+not match the current answer context, the command reports the mismatch instead of
+writing a second line. `page-sections` returns heading subtrees (excluding the
+page-title level-1 heading) with original line ranges and frontmatter metadata, so
+the fast path can cite an anchored section instead of reading the whole page.
 
 `log-append` is the single writer for structured `log.md` events. `log.md` keeps only the current
 month: when an append crosses into a new month the finished month moves verbatim to

@@ -17,6 +17,9 @@ python tools/sync_workflow_skills.py --check
 ```
 
 同步器只重写同名 `SKILL.md`，保留 skill 目录中的 `references/`、`scripts/` 与其他资源。
+workflow 可用顶层 `references:` 声明按需读取的 reference 文件（`name.md: |` 块）；同步器按同一份
+workflow 生成 `.skills/<name>/references/<name>.md` 并校验，主 `SKILL.md` 只列路径，不内联内容。
+典型用法是把只供 strict/人工分支使用的长规则放在 reference 里，避免默认 fast 路径加载。
 
 ## 共享状态的写入边界
 

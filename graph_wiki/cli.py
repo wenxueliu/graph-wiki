@@ -1875,6 +1875,98 @@ def cmd_query_log_check(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_query_prepare(args: argparse.Namespace) -> int:
+    from graph_wiki.query_prepare import QueryPrepareError, prepare_query
+
+    artifacts = Path(args.artifacts).expanduser().resolve()
+    try:
+        brief = prepare_query(
+            invocation=args.invocation,
+            question=args.question,
+            artifacts=artifacts,
+            vault_override=args.vault,
+            profile_override=args.profile,
+            query_shape_override=args.query_shape,
+            mode_override=args.mode,
+            index_only_override=args.index_only,
+            filtered_override=args.filtered,
+            blocked_tags_value=args.blocked_tags,
+            top=args.top,
+            max_read=args.max_read,
+        )
+    except (QueryPrepareError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(brief, ensure_ascii=False, indent=2 if args.pretty else None))
+    return 0
+
+
+def _query_finish_vault(args: argparse.Namespace) -> Path | None:
+    if args.vault:
+        return _resolve_command_vault(args.vault)
+    artifacts = Path(args.artifacts).expanduser().resolve()
+    context_path = artifacts / "wiki-context.json"
+    if context_path.is_file():
+        try:
+            context = json.loads(context_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"error: cannot read {context_path}: {exc}", file=sys.stderr)
+            return None
+        raw = str(context.get("vault_path") or "").strip()
+        if raw:
+            vault = Path(raw).expanduser().resolve()
+            if vault.is_dir():
+                return vault
+    print(
+        "error: vault not supplied and no usable wiki-context.json in artifacts",
+        file=sys.stderr,
+    )
+    return None
+
+
+def cmd_query_finish(args: argparse.Namespace) -> int:
+    from graph_wiki.query_finish import QueryFinishError, finish_query
+
+    vault = _query_finish_vault(args)
+    if vault is None:
+        return 1
+    artifacts = Path(args.artifacts).expanduser().resolve()
+    try:
+        result = finish_query(
+            vault,
+            artifacts,
+            check_script=Path(args.check_script) if args.check_script else None,
+            pack_id=args.pack_id,
+            version=args.version,
+        )
+    except (QueryFinishError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))
+    return 0 if result.get("ok") else 1
+
+
+def cmd_page_sections(args: argparse.Namespace) -> int:
+    from graph_wiki.page_sections import SectionError, sections_for_pages
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        result = sections_for_pages(
+            vault,
+            args.pages,
+            terms=args.term or [],
+            headings=args.heading or [],
+            max_sections=args.max_sections,
+        )
+    except (SectionError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))
+    return 0
+
+
 def cmd_batch_plan(args: argparse.Namespace) -> int:
     from graph_wiki.batch import plan_batches
     source_dir = Path(args.source_dir).expanduser().resolve()
@@ -4332,6 +4424,63 @@ def build_parser() -> argparse.ArgumentParser:
     qlc.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     qlc.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     qlc.set_defaults(func=cmd_query_log_check)
+
+    qp = sub.add_parser(
+        "query-prepare",
+        help=(
+            "prepare a live query invocation in one call: clean the invocation, derive "
+            "query-id, run the GraphRAG pass, and write the pre-answer artifacts"
+        ),
+    )
+    qp.add_argument("question", nargs="?", help="already-cleaned question")
+    qp.add_argument("--invocation", help="raw user invocation (routing/profile/selector tokens are stripped)")
+    qp.add_argument("--vault", help="verify the vault matches wiki-context.json")
+    qp.add_argument("--artifacts", required=True, help="invocation artifacts directory")
+    qp.add_argument("--profile", choices=("fast", "strict"), help="override the invocation profile")
+    qp.add_argument(
+        "--query-shape",
+        choices=("direct", "gap", "premise_false"),
+        help="semantic shape override; otherwise derived from the GraphRAG pre-pass",
+    )
+    qp.add_argument(
+        "--mode",
+        choices=("normal", "index_only", "filtered"),
+        help="query visibility mode (default: normal)",
+    )
+    qp.add_argument("--blocked-tags", help="comma-separated visibility tags to block in filtered mode")
+    qp.add_argument("--index-only", action="store_true", help="lock page-body reads off")
+    qp.add_argument("--filtered", action="store_true", help="use filtered visibility")
+    qp.add_argument("--top", type=int, default=8, help="candidate pages to rank (default: 8)")
+    qp.add_argument("--max-read", type=int, default=3, help="should_read page cap (default: 3)")
+    qp.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    qp.set_defaults(func=cmd_query_prepare)
+
+    qf = sub.add_parser(
+        "query-finish",
+        help=(
+            "commit one query invocation: validate artifacts, append the unique QUERY line, "
+            "re-validate with the log, and write query-completion.md"
+        ),
+    )
+    qf.add_argument("--vault", help="vault path; otherwise read from artifacts/wiki-context.json")
+    qf.add_argument("--artifacts", required=True, help="invocation artifacts directory")
+    qf.add_argument("--pack-id", help="pinned pack id for the QUERY line")
+    qf.add_argument("--version", type=int, help="pinned pack version for the QUERY line")
+    qf.add_argument("--check-script", help="path to query_check.py (default: bundled skill script)")
+    qf.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    qf.set_defaults(func=cmd_query_finish)
+
+    ps = sub.add_parser(
+        "page-sections",
+        help="extract anchored Markdown sections with exact line ranges (no whole-page read)",
+    )
+    ps.add_argument("pages", nargs="+", help="vault-relative content page paths")
+    ps.add_argument("--vault", help="override OBSIDIAN_VAULT_PATH")
+    ps.add_argument("--term", action="append", default=[], help="query term (repeatable)")
+    ps.add_argument("--heading", action="append", default=[], help="heading filter (repeatable)")
+    ps.add_argument("--max-sections", type=int, default=3, help="sections per page (default: 3)")
+    ps.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    ps.set_defaults(func=cmd_page_sections)
 
     bp = sub.add_parser(
         "batch-plan",

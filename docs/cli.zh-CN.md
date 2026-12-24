@@ -606,7 +606,10 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 |---|---|
 | `graph-query <vault> <question>` | 只读 wikilink 索引回答问题，不打开页面正文 |
 | `query-id <question>` | 为问题生成稳定的 `QUERY` 日志 id（剥离路由 token、归一空白；不访问 vault） |
+| `query-prepare --artifacts <dir>` | 清理一次 live invocation、生成 query id、运行 GraphRAG pre-pass，并写出 `query-profile.json`/`query-context.md`/`graph-prepass.json`（fast 模式还写 `candidate-evidence.json`），不打开页面正文 |
 | `query-log-check --vault <vault>` | 校验已追加的 `QUERY` 行：格式、枚举、重复 id；`--verify-ids` 同时按问题重算每个 id |
+| `query-finish --artifacts <dir>` | 校验查询 artifacts、幂等追加唯一 `QUERY` 行、带日志重新校验，并写出 `query-completion.md` |
+| `page-sections <pages...>` | 按标题锚定提取 Markdown 章节及其精确行范围，用于定向阅读 |
 | `graph-analyse <vault>` | 枢纽节点、社区、意外连接——纯 Python，无额外依赖 |
 | `graph <vault> <subcommand>` | NetworkX 图谱查询：`paths`、`neighbors`、`centrality`、`tag-subgraph`、`communities`、`stats`（需要 `pip install graph-wiki-skills[graph]`） |
 | `batch-plan <vault> <source_dir>` | 把来源目录拆成可并行摄取的批次，并跳过未变更文件 |
@@ -641,7 +644,10 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 ```bash
 graph-wiki graph-query /path/to/vault "transformer architecture" --pretty
 graph-wiki query-id "/wiki-query claude video 的执行流程"
+graph-wiki query-prepare --invocation "/wiki-query transformer architecture" --artifacts /tmp/query-run --pretty
+graph-wiki page-sections concepts/transformer.md --vault /path/to/vault --term transformer --max-sections 3 --pretty
 graph-wiki query-log-check --vault /path/to/vault --verify-ids --pretty
+graph-wiki query-finish --vault /path/to/vault --artifacts /tmp/query-run --pretty
 graph-wiki graph-analyse /path/to/vault --top 30 --pretty
 graph-wiki graph /path/to/vault centrality --method pagerank --top 20 --pretty
 graph-wiki graph /path/to/vault paths --from concepts/rate-limiting --to entities/nginx --max-len 4
@@ -716,6 +722,17 @@ graph-wiki ast-extract ./src --pretty
 `--strategy-options` 接受内联 JSON 对象，`--strategy-options-file` 接受同一对象来自文件。要突破硬
 上限，必须显式使用 `--allow-unsafe-hard-budget` 覆盖。`text-chunk-read` 会原样写出该区间、不额外
 添加换行，并在来源在规划之后发生变化时失败。
+
+`query-prepare` 与 `query-finish` 是 live `wiki-query` fast 路径的确定性首尾。准备阶段读取 artifacts
+目录中已解析的 `wiki-context.json`（必须先运行 wiki-context 解析器），清理路由 token、生成稳定 query id、
+在打开任何页面正文之前运行 GraphRAG pre-pass、应用文档化的 shape/scale 常量，并只打印一份紧凑 JSON
+brief，避免反复复述完整 context。fast 模式从 `should_read` 写出候选集（上限 3 个）；pinned 检索仍走
+独立 pack search 路径。`query-finish` 先运行不带日志的 `scripts/query_check.py`，失败就拒绝追加；随后
+以字段名 `query_id` 作为幂等键追加唯一 `QUERY` 行，再运行带 `--expect-logged` 的检查与
+`query-log-check --verify-ids`，并写出 `query-completion.md`。同一确定性 id 已有 `QUERY` 行时不会重复
+追加；如果既有行的字段与当前答案上下文不一致，命令会报告差异而不是写第二行。`page-sections` 返回
+按标题切分的章节（不把页面一级标题当章节）及原始行范围与 frontmatter 元数据，使 fast 路径可以引用
+锚定章节而不读整页。
 
 `log-append` 是结构化 `log.md` 事件的唯一写入者。`log.md` 只保留当月：当追加跨入新的月份时，已结束
 的月份原样移入 `_meta/log/<YYYY-MM>.md`，因此追加成本只与当月规模相关，而不随全部历史增长。滚动只在

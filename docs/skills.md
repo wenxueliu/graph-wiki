@@ -60,11 +60,25 @@ dedicated skills above.
 
 | Skill | What it does | Slash command |
 |---|---|---|
-| `wiki-query` | Read-only answers from the live compiled wiki with citations — GraphRAG, index, QMD, local bodies, then multi-hop typed graph; small vaults read the relevant pages whole, gap questions run a coverage scan, and unsupported premises are refused instead of answered; `WIKI_RETRIEVAL_MODE=pinned` answers from a released pack instead | `/wiki-query` |
+| `wiki-query` | Read-only answers from the live compiled wiki with citations — default **fast** mode uses the GraphRAG pre-pass, at most three candidates, minimal artifacts, and the bundled deterministic checker; `--strict` restores the full evidence chain, QMD/index ranking, and independent audit; small vaults read relevant pages whole, gap questions run a coverage scan, and unsupported premises are refused; `WIKI_RETRIEVAL_MODE=pinned` answers from a released pack instead | `/wiki-query [--strict]` |
 | `wiki-narrate` | Render a cited briefing, plain-language explanation, or progressive lecture from a topic | `/wiki-narrate <topic>` |
 | `wiki-digest` | Newsletter-style summary of what you learned over a day, week, or month | `/wiki-digest [period]` |
 | `wiki-context-pack` | Produce a token-bounded, citation-ready context slice for a downstream agent or task | `/wiki-context-pack` |
 | `memory-bridge` | Browse and diff already-compiled knowledge by which AI tool produced it | `/memory-bridge` |
+
+`/wiki-query` is fast by default: it reads the graph pre-pass, at most three
+`should_read` pages, and produces compact artifacts verified by
+`scripts/query_check.py`. `graph-wiki query-prepare` collapses the mechanical
+preparation (invocation cleaning, query id, GraphRAG pre-pass, shape/scale and
+pre-answer artifacts) into one command and one compact brief; `graph-wiki
+page-sections` gives anchored sections with exact line ranges instead of whole
+pages; `graph-wiki query-finish` validates artifacts, appends the unique QUERY
+line idempotently, revalidates with the log, and writes the completion report.
+Add `--strict` (for example, `/wiki-query --strict "what changed?"`) when you need
+the full evidence chain and an independent semantic audit. The strict-only rules
+live in the skill's `references/strict.md` and are loaded only for `--strict`, so
+the default fast prompt stays compact. Both modes keep citations, lifecycle
+annotations, visibility rules, and the single QUERY log append.
 
 ## Finding past sessions
 

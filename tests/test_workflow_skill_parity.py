@@ -55,6 +55,19 @@ def test_matching_skills_render_the_authoritative_workflow_as_markdown() -> None
         assert f"artifacts-create --workflow {workflow.stem}" in skill, workflow.name
 
 
+def test_workflow_references_render_into_skill_reference_files() -> None:
+    sync_module = load_sync_module()
+    expected = sync_module.expected_references()
+    strict_ref = SKILLS / "wiki-query" / "references" / "strict.md"
+    assert strict_ref in expected
+    for path, content in expected.items():
+        assert path.is_file(), path
+        assert path.read_text(encoding="utf-8") == content
+    skill = (SKILLS / "wiki-query" / "SKILL.md").read_text(encoding="utf-8")
+    assert "references/strict.md" in skill
+    assert "BEGIN GENERATED REFERENCE" not in skill
+
+
 def test_every_workflow_declares_invocation_scoped_artifacts() -> None:
     sync_module = load_sync_module()
     for workflow_path in sorted(WORKFLOWS.glob("*.yaml")):
