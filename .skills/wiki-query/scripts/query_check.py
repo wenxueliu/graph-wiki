@@ -32,7 +32,7 @@ CONTENT_ROOTS = (
     "journal",
     "projects",
 )
-FAST_MAX_CANDIDATES = 3
+FAST_MAX_CANDIDATES = 2
 FAST_MAX_BODY_PAGES = 3
 FAST_ANSWER_WARNING_CHARS = 12000
 QUERY_ID_RE = re.compile(r"^q-[0-9a-f]{10}$")
@@ -47,6 +47,7 @@ QUERY_LINE_RE = re.compile(
     r"retrieval=(?P<retrieval>[a-z]+) "
     r"escalated=(?P<escalated>true|false)"
     r'(?: pack_id="(?P<pack_id>[^"]+)" version=(?P<version>\d+))?'
+    r'(?: run_id="(?P<run_id>[^"]+)")?'
     r"\s*$"
 )
 
@@ -466,7 +467,7 @@ def _check_retrieval(vault: Path, artifacts: Path, report: Report, profile: str,
     report.check("retrieval.bodies_list", isinstance(bodies, list), "bodies_read must be a list")
     if isinstance(bodies, list):
         pages = [item.get("page") for item in bodies if isinstance(item, dict)]
-        distinct_pages = [p for p in pages if p]
+        distinct_pages = sorted({p for p in pages if p})
         report.check("retrieval.bodies_no_raw", all(not str(p).startswith("_raw/") for p in distinct_pages), "bodies_read leaks a _raw path")
         report.check(
             "retrieval.bodies_exist",
@@ -668,6 +669,7 @@ def _check_log(vault: Path, report: Report, profile_data: dict, context: dict, a
         return
     query_id = profile_data.get("query_id", "")
     question = profile_data.get("question", "")
+    run_id = profile_data.get("run_id", "")
     matches: list[dict[str, str]] = []
     sources = [log]
     archive = vault / "_meta" / "log"
@@ -678,9 +680,17 @@ def _check_log(vault: Path, report: Report, profile_data: dict, context: dict, a
             if " QUERY " not in line:
                 continue
             match = QUERY_LINE_RE.match(line)
-            if match and match.group("query_id") == query_id:
+            if (
+                match
+                and match.group("query_id") == query_id
+                and (match.group("run_id") or "") == run_id
+            ):
                 matches.append({key: (value or "") for key, value in match.groupdict().items()})
-    report.check("log.entry_count", len(matches) == 1, f"expected exactly one QUERY log entry for {query_id}, found {len(matches)}")
+    report.check(
+        "log.entry_count",
+        len(matches) == 1,
+        f"expected exactly one QUERY log entry for {query_id} run {run_id}, found {len(matches)}",
+    )
     if not matches:
         return
     entry = matches[0]
@@ -722,6 +732,8 @@ def check_artifacts(
         return {"ok": False, "errors": report.errors, "warnings": report.warnings, "passed": report.passed}
     report.check("artifacts.exists", artifacts.is_dir(), f"artifacts directory not found: {artifacts}")
     profile_data = _collect_profile(vault, artifacts, report, profile_override)
+    if not profile_data.get("run_id"):
+        profile_data["run_id"] = artifacts.name
     profile = str(profile_data.get("profile", profile_override or "fast"))
     context: dict = {}
     index = build_page_index(vault)

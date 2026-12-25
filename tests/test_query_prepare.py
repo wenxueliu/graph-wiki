@@ -80,6 +80,7 @@ def test_prepare_cleans_invocation_and_writes_fast_artifacts(tmp_path: Path) -> 
     assert profile["profile"] == "fast"
     assert profile["profile_explicit"] is False
     assert profile["question"] == "weighted lookup"
+    assert profile["run_id"] == artifacts.name
     assert profile["vault_selector"] == "work"
     assert brief["query_id"] == profile["query_id"]
     assert brief["question"] == "weighted lookup"
@@ -87,16 +88,24 @@ def test_prepare_cleans_invocation_and_writes_fast_artifacts(tmp_path: Path) -> 
     assert brief["vault_scale"] == "small"
     assert brief["mode"] == "normal"
     assert brief["qmd_status"] == "unavailable"
-    assert brief["candidate_limit"] == 3
+    assert brief["candidate_limit"] == 2
     assert brief["read_budget"] == len(brief["should_read"])
     assert brief["artifacts"]["candidate_evidence"] == str(artifacts / "candidate-evidence.json")
     assert (artifacts / "graph-prepass.json").is_file()
     assert (artifacts / "query-context.md").is_file()
     evidence = json.loads((artifacts / "candidate-evidence.json").read_text(encoding="utf-8"))
-    assert evidence["candidate_limit"] == 3
-    assert evidence["candidate_count"] <= 3
+    assert evidence["candidate_limit"] == 2
+    assert evidence["candidate_count"] <= 2
     assert evidence["retrieval_path"] == "whole_read"
-    assert evidence["bodies_read"] == []
+    assert evidence["evidence"], "fast prepare should inline candidate evidence"
+    assert evidence["bodies_read"], "inline evidence should be recorded as page reads"
+    assert all(item["method"] == "full read" for item in evidence["bodies_read"])
+    assert brief["evidence"] == evidence["evidence"]
+    assert brief["should_read"] == [page["page"] for page in evidence["evidence"]]
+    trace = json.loads((artifacts / "retrieval-trace.json").read_text(encoding="utf-8"))
+    assert trace["bodies_read"] == evidence["bodies_read"]
+    assert trace["retrieval_path"] == evidence["retrieval_path"]
+    assert trace["commands"] and trace["commands"][0]["argv"][1] == "query-prepare"
     context = (artifacts / "query-context.md").read_text(encoding="utf-8")
     for key in (
         "query_id",
@@ -113,6 +122,31 @@ def test_prepare_cleans_invocation_and_writes_fast_artifacts(tmp_path: Path) -> 
         "qmd_status",
     ):
         assert f"{key}:" in context
+
+
+def test_prepare_inlines_sections_for_long_pages(tmp_path: Path) -> None:
+    vault, artifacts = make_case(tmp_path)
+    page = vault / "concepts" / "attention.md"
+    lines = page.read_text(encoding="utf-8").splitlines()
+    lines += ["", "## Weighted lookup"] + [f"weighted lookup detail {i}" for i in range(110)]
+    lines += ["", "## Other"] + [f"other detail {i}" for i in range(30)]
+    page.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = _run(
+        tmp_path,
+        "query-prepare",
+        "--invocation",
+        "/wiki-query weighted lookup",
+        "--artifacts",
+        str(artifacts),
+    )
+    assert proc.returncode == 0, proc.stderr
+    evidence = json.loads((artifacts / "candidate-evidence.json").read_text(encoding="utf-8"))
+    attention = next(item for item in evidence["evidence"] if item["page"] == "concepts/attention.md")
+    assert attention["read_mode"] == "section"
+    assert attention["body_lines"] > 100
+    assert any(item["heading"] == "Weighted lookup" for item in attention["selections"])
+    trace = json.loads((artifacts / "retrieval-trace.json").read_text(encoding="utf-8"))
+    assert any(item["method"] == "section" for item in trace["bodies_read"])
 
 
 def test_prepare_strict_mode_does_not_write_candidate_evidence(tmp_path: Path) -> None:
@@ -219,3 +253,14 @@ def test_prepare_rejects_conflicting_profile_tokens(tmp_path: Path) -> None:
     )
     assert proc.returncode == 2
     assert "conflicting" in proc.stderr
+
+
+def test_narrow_pages_prefers_the_method_title_for_the_query_intent() -> None:
+    from graph_wiki.query_prepare import _intent_terms, _narrow_pages
+
+    candidates = {
+        "concepts/a.md": {"title": "CRSI", "summary": ""},
+        "references/b.md": {"title": "Harness RSI 方法谱系", "summary": ""},
+    }
+    terms = _intent_terms(["rsi", "有哪些方法论"])
+    assert _narrow_pages(list(candidates), candidates, terms, 1) == ["references/b.md"]

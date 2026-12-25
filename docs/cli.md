@@ -629,9 +629,9 @@ Available for automation, scripting, and debugging. Skills call some of these in
 |---|---|
 | `graph-query <vault> <question>` | Answer from the wikilink index without reading page bodies |
 | `query-id <question>` | Derive the stable `QUERY` log id for one question (routing token and whitespace normalized; no vault access) |
-| `query-prepare --artifacts <dir>` | Clean a live invocation, derive the query id, run the GraphRAG pre-pass, and write `query-profile.json`/`query-context.md`/`graph-prepass.json` (fast mode also `candidate-evidence.json`) without opening page bodies |
-| `query-log-check --vault <vault>` | Validate appended `QUERY` lines: format, enums, duplicate ids; `--verify-ids` also recomputes each id from its question |
-| `query-finish --artifacts <dir>` | Validate the query artifacts, append the unique `QUERY` line idempotently, revalidate with the log, and write `query-completion.md` |
+| `query-prepare --artifacts <dir>` | Clean a live invocation, derive the query id, run the GraphRAG pre-pass, and write `query-profile.json`/`query-context.md`/`graph-prepass.json`; the fast path then reads at most two candidate pages to inline anchored sections (or a short page whole) and writes `candidate-evidence.json` + `retrieval-trace.json` |
+| `query-log-check --vault <vault>` | Validate appended `QUERY` lines: format, enums, duplicate `query_id`+`run_id` entries; `--verify-ids` also recomputes each id from its question |
+| `query-finish --artifacts <dir>` | Validate the query artifacts, append the run's `QUERY` line idempotently, revalidate with the log, write `query-completion.md`, and regenerate fast `answer-validation.md` |
 | `page-sections <pages...>` | Extract anchored Markdown sections with exact line ranges for targeted page reads |
 | `graph-analyse <vault>` | God nodes, communities, surprising connections — pure Python, no extra dependencies |
 | `graph <vault> <subcommand>` | NetworkX graph queries: `paths`, `neighbors`, `centrality`, `tag-subgraph`, `communities`, `stats` (needs `pip install graph-wiki-skills[graph]`) |
@@ -693,7 +693,8 @@ graph-wiki text-document-read /tmp/document-plan.json --document-id doc-...
 graph-wiki log-append ~/brain --event QUERY --field query_id="q-..." \
   --field query="what changed" --field result_pages=3 \
   --field mode=normal --field retrieval=live --field escalated=false \
-  --bare mode --bare retrieval --idempotency-key query_id
+  --field run_id="graph-wiki-wiki-query-..." \
+  --bare mode --bare retrieval --idempotency-key run_id
 graph-wiki text-ingest-outline /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-outline.md --output /tmp/doc-outline.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-... \
@@ -752,17 +753,22 @@ range without adding a newline and fails if the source changed after planning.
 artifacts directory (the wiki-context resolver must have run first), clean routing
 tokens, derive the stable query id, run the GraphRAG pre-pass before any page body
 is opened, apply the documented shape/scale constants, and print one compact JSON
-brief instead of repeating the full context. Fast mode writes the candidate set
-from `should_read` (limit 3); pinned retrieval keeps its separate pack-search path.
-`query-finish` first runs `scripts/query_check.py` without the log and refuses to
-append on failure, then appends the unique `QUERY` line with the field name
-`query_id` as its idempotency key, reruns the check with `--expect-logged`, runs
-`query-log-check --verify-ids`, and writes `query-completion.md`. An existing
-`QUERY` line for the same deterministic id is never duplicated; if its fields do
-not match the current answer context, the command reports the mismatch instead of
-writing a second line. `page-sections` returns heading subtrees (excluding the
-page-title level-1 heading) with original line ranges and frontmatter metadata, so
-the fast path can cite an anchored section instead of reading the whole page.
+brief instead of repeating the full context. Fast mode narrows the candidate set to
+at most two `should_read` pages, then reads only those pages to inline their
+anchored sections (a short page is returned whole) into `candidate-evidence.json`
+and the brief, and writes `retrieval-trace.json`; pinned retrieval keeps its
+separate pack-search path. `query-finish` regenerates the compact fast
+`answer-validation.md` from the answer, then runs `scripts/query_check.py` without
+the log and refuses to append on failure, appends the run's `QUERY` line with the
+field name `run_id` as its idempotency key (the run id is the invocation's
+artifacts directory name), reruns the check with `--expect-logged`, runs
+`query-log-check --verify-ids`, and writes `query-completion.md`. `query-log-check`
+accepts several lines for the same `query_id` when each came from a different run;
+a retry of the same run is never duplicated, and an existing line for that run
+whose fields do not match the current answer context is reported as a mismatch
+instead of writing a second line. `page-sections`
+returns heading subtrees (excluding the page-title level-1 heading) with original
+line ranges and frontmatter metadata for targeted manual reads.
 
 `log-append` is the single writer for structured `log.md` events. `log.md` keeps only the current
 month: when an append crosses into a new month the finished month moves verbatim to

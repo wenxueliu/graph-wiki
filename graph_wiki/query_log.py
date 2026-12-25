@@ -1,14 +1,17 @@
 """Deterministic identity and format validation for ``QUERY`` log lines.
 
-``wiki-query`` appends exactly one ``QUERY`` line per answered question. That line is
+``wiki-query`` appends one ``QUERY`` line per answered invocation. That line is
 written by an agent, so two properties cannot be left to prose:
 
-* the id must be a pure function of the question, so a retry reuses it instead of
-  appending a duplicate; and
+* the question id must be a pure function of the question, so a retry reuses the
+  same id instead of appending a duplicate; and
 * the line must stay parseable, so the audit trail survives hand-written escaping.
 
-Both live here, next to no vault state, so the workflow check can verify them
-without re-running the producer.
+A re-ask of the same question is a new invocation, so the line also carries the
+invocation's ``run_id`` (the artifacts directory name). Retries reuse the run id;
+distinct runs may answer the same question with different evidence and each gets
+one line. Both live here, next to no vault state, so the workflow check can verify
+them without re-running the producer.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ QUERY_LINE = re.compile(
     r"retrieval=(?P<retrieval>[a-z]+) "
     r"escalated=(?P<escalated>true|false)"
     r'(?: pack_id="(?P<pack_id>[^"]+)" version=(?P<version>\d+))?'
+    r'(?: run_id="(?P<run_id>[^"]+)")?'
     r"\s*$"
 )
 
@@ -147,20 +151,25 @@ def check_query_log(vault: str | Path, *, verify_ids: bool = False) -> dict[str,
             warnings.append(
                 {"line": number, "message": "live retrieval carries pack_id/version"}
             )
-        first = seen.get(fields["query_id"])
+        identity = (fields["query_id"], fields.get("run_id", ""))
+        first = seen.get(identity)
         if first is not None:
             errors.append(
                 {
                     "line": number,
-                    "message": f"duplicate query_id (first seen on {first})",
+                    "message": (
+                        "duplicate QUERY entry for the same query_id and run_id "
+                        f"(first seen on {first})"
+                    ),
                 }
             )
         else:
-            seen[fields["query_id"]] = locator
+            seen[identity] = locator
         entries.append(
             {
                 "line": number,
                 "query_id": fields["query_id"],
+                "run_id": fields.get("run_id", ""),
                 "result_pages": int(fields["result_pages"]),
                 "mode": fields["mode"],
                 "retrieval": fields["retrieval"],

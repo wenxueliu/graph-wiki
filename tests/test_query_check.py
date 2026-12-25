@@ -49,6 +49,7 @@ def make_case(tmp_path: Path, *, profile: str = "fast", include_plan: bool = Fal
         "vault_selector": None,
         "question": "example question",
         "query_id": "q-0123456789",
+        "run_id": artifacts.name,
     }
     (artifacts / "query-profile.json").write_text(json.dumps(profile_data), encoding="utf-8")
     (artifacts / "wiki-context.json").write_text(
@@ -97,7 +98,7 @@ def make_case(tmp_path: Path, *, profile: str = "fast", include_plan: bool = Fal
             {
                 "candidates": [{"page": "concepts/page-one.md"}],
                 "candidate_count": 1,
-                "candidate_limit": 3 if profile == "fast" else 10,
+                "candidate_limit": 2 if profile == "fast" else 10,
                 "retrieval_path": "ladder",
                 "qmd": {"status": "not_run_unconfigured", "commands": []},
             }
@@ -181,6 +182,19 @@ def test_raw_candidate_and_citation_are_rejected(tmp_path: Path) -> None:
     assert "_raw" in messages
 
 
+def test_fast_body_page_count_dedupes_sections_of_one_page(tmp_path: Path) -> None:
+    vault, artifacts = make_case(tmp_path, profile="fast")
+    trace = artifacts / "retrieval-trace.json"
+    data = json.loads(trace.read_text(encoding="utf-8"))
+    data["bodies_read"] = [
+        {"page": "concepts/page-one.md", "lines": f"3-{7 + i}", "method": "section"}
+        for i in range(6)
+    ]
+    trace.write_text(json.dumps(data), encoding="utf-8")
+    report = load_checker().check_artifacts(vault, artifacts, stage="all")
+    assert report["ok"] is True, report["errors"]
+
+
 def test_fast_mode_candidate_limit_is_enforced(tmp_path: Path) -> None:
     vault, artifacts = make_case(tmp_path, profile="fast")
     evidence = artifacts / "candidate-evidence.json"
@@ -238,14 +252,16 @@ def test_expect_logged_checks_query_id_question_and_page_count(tmp_path: Path) -
     vault, artifacts = make_case(tmp_path, profile="fast")
     (vault / "log.md").write_text(
         '- [2026-12-24T00:00:00Z] QUERY query_id="q-0123456789" '
-        'query="example question" result_pages=1 mode=normal retrieval=live escalated=false\n',
+        f'query="example question" result_pages=1 mode=normal retrieval=live escalated=false '
+        f'run_id="{artifacts.name}"\n',
         encoding="utf-8",
     )
     report = load_checker().check_artifacts(vault, artifacts, stage="all", expect_logged=True)
     assert report["ok"] is True, report["errors"]
     (vault / "log.md").write_text(
         '- [2026-12-24T00:00:00Z] QUERY query_id="q-0123456789" '
-        'query="different question" result_pages=9 mode=normal retrieval=live escalated=false\n',
+        f'query="different question" result_pages=9 mode=normal retrieval=live escalated=false '
+        f'run_id="{artifacts.name}"\n',
         encoding="utf-8",
     )
     report = load_checker().check_artifacts(vault, artifacts, stage="all", expect_logged=True)

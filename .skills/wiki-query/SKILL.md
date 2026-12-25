@@ -1,6 +1,6 @@
 ---
 name: wiki-query
-description: "只读查询 compiled Graph Wiki；默认 fast 路径（单次检索、简短答案、确定性校验），显式 --strict 才启用完整证据链与独立审计；按 GraphRAG、索引、QMD、局部正文与多跳 typed graph 渐进检索"
+description: "只读查询 compiled Graph Wiki；默认 fast 路径（query-prepare 内联证据、单次检索、简短答案、确定性校验），显式 --strict 才启用完整证据链与独立审计；按 GraphRAG、索引、QMD、局部正文与多跳 typed graph 渐进检索"
 ---
 
 # wiki-query
@@ -83,7 +83,7 @@ wiki-context.json + wiki-context.md
 
 **fast 机械准备（一条命令）**：
 `graph-wiki query-prepare --invocation "<原始 invocation>" --artifacts "{{artifacts_dir}}"`（只有已清理的 question 时改用 `<question>` 位置参数；需要语义改判时加 `--query-shape gap|premise_false`、`--mode`、`--blocked-tags`；不确定 `index_only`/`filtered` 时不要乱加）。
-它读取 artifacts/wiki-context.json，清理路由/档位/`@name`，计算 `query_id`，在打开任何正文前执行 GraphRAG pre-pass，判定 `query_shape`/`vault_scale`，并写 `query-profile.json`、`query-context.md`、`graph-prepass.json`；fast 同时写 `candidate-evidence.json`。命令只打印紧凑 brief（含 `should_read`、`query_terms`、`read_budget`、owner 路径、candidate 摘要）。**不要整份读取 wiki-context.json，也不要读取 index.md / hot.md 全文**。
+它读取 artifacts/wiki-context.json，清理路由/档位/`@name`，计算 `query_id`，在打开任何正文前执行 GraphRAG pre-pass，判定 `query_shape`/`vault_scale`，并写 `query-profile.json`、`query-context.md`、`graph-prepass.json`；fast 同时写 `candidate-evidence.json` 与 `retrieval-trace.json`（direct），按查询词把候选收窄到最多 2 页，并把候选页的锚定 section（短页整页）内联进 brief 的 `evidence`。命令只打印 brief（含 `should_read`、`evidence`、`query_terms`、`read_budget`、owner 路径、candidate 摘要）。**不要整份读取 wiki-context.json，也不要读取 index.md / hot.md 全文**。
 
 fast 确认问题在 Knowledge Profile scope 内、没有可判定的假前提；若需改判，重跑 query-prepare 并带 `--query-shape`。pinned 模式不使用 query-prepare，继续原 pack 路径。
 
@@ -97,7 +97,7 @@ wiki-context.json + 用户 invocation（含可选 --strict/--fast 与 @name）�
 
 #### 产出
 
-query-profile.json + query-context.md + graph-prepass.json
+query-profile.json + query-context.md + graph-prepass.json + candidate-evidence.json + retrieval-trace.json（fast direct）
 
 #### 验收
 
@@ -115,11 +115,11 @@ query-profile.json + query-context.md + graph-prepass.json
 
 #### 执行
 
-fast（默认）：query-prepare 已按 graph pre-pass 写出 `candidate-evidence.json`（候选来自 `should_read`，上限 3；不写 `retrieval-plan.md`）。本步没有新的必需工具调用，直接进入 `retrieve_evidence`。
+fast（默认）：query-prepare 已按 graph pre-pass 写出 `candidate-evidence.json`（按查询词从 `should_read` 收窄到最多 2 个候选页，`evidence` 已内联；不写 `retrieval-plan.md`）。本步没有新的必需工具调用，直接进入 `retrieve_evidence`。
 
 **strict**：读取本 skill 目录下的 `references/strict.md` 的 `rank_candidates (strict)` 部分，生成完整候选集、QMD（如已配置）与 retrieval-plan.md。
 
-若 query-prepare 不可用，fast 回退到 strict 参考中的 live 候选规则，但只取 `should_read`（最多 3 个）、不运行 QMD、不写 `retrieval-plan.md`。
+若 query-prepare 不可用，fast 回退到 strict 参考中的 live 候选规则，但只取 `should_read`（最多 2 个）、不运行 QMD、不写 `retrieval-plan.md`；此时 evidence 未内联，仍可按原 fast 规则用 page-sections/整页读取并手写 retrieval-trace 与 answer-validation。
 
 #### 输入
 
@@ -127,7 +127,7 @@ query-profile.json + query-context.md + graph prepass（strict 另含 index/fron
 
 #### 产出
 
-candidate-evidence.json（fast）；candidate-evidence.json + retrieval-plan.md（strict）
+candidate-evidence.json（fast 已由 query-prepare 写出，无新增）；candidate-evidence.json + retrieval-plan.md（strict）
 
 #### 验收
 
@@ -148,16 +148,16 @@ candidate-evidence.json（fast）；candidate-evidence.json + retrieval-plan.md�
 retrieval.mode=pinned：候选只来自 pack search snippets；需要正文时先运行 `graph-wiki pack materialize "{{artifacts_dir}}/pinned"`，只读该目录内的页面，禁止读取 live vault 的 knowledge page 正文。引用 locator 使用 pack 内相对路径并标注 pack_id/version。
 
 profile=fast（默认）的取证：
-- direct+large：对 `should_read` 前 2 页（必要时第 3 页）运行 `graph-wiki page-sections <page>... --vault "<vault>" --term "<brief 的 query_terms，每个 term 一个 --term>" --term "<你补充的关键词>" --max-sections 3 --json`，只读返回的锚定章节与行范围；命中不足再整页读取。
-- direct+small：整读 `should_read`（whole_read）。
-- gap/premise_false：对 active Layout 全部内容根做覆盖扫描，记录 0 命中证据；premise_false 记 premise=unverified。
+- direct：直接使用 brief / `candidate-evidence.json` 的 `evidence`。短页是整页正文（`read_mode=full`），长页是锚定 section（`read_mode=section`，保留 `start_line`/`end_line`）；引用时使用这些行范围。**不运行 page-sections，也不整页 read**。query-prepare 已把读取的行范围写入 `retrieval-trace.json`（direct/index_only），不要重写。
+- direct 但 `evidence` 为空或 `matched=false`：报告证据缺口，不自行扩面读取。
+- gap/premise_false：对 active Layout 全部内容根做覆盖扫描，记录 0 命中证据；premise_false 记 premise=unverified；本步记录真实命令到 `retrieval-trace.json`。
 - relationship：从 nested relationships/type keys/@type 归一化 typed edges，去重保留 representations/direction。
 - path/multi-hop：优先用 graph pre-pass path_edges，再按需 graph 命令；否则建双向 adjacency（typed 优先）；无 typed edge 报 graph gap。
-- index_only：不读正文，不运行 page-sections。
+- index_only：不读正文；query-prepare 已写空 bodies 的 retrieval-trace.json。
 - pinned：只读 pack/snippets。
-标注 reverse/untyped；路径为空必须报告 disconnected/graph gap；filtered 在每次 read/citation 前复核 visibility；raw papers 与 compiled wiki 分层。fast 不运行 QMD、不做 broad content grep（需要扩面时报告限制，不自行升级）。`page-sections` 不可用时回退到 `rg -n -A 10 -B 2 -E '<terms>'` 或整页 `read`，并在 trace 记录真实命令。
+标注 reverse/untyped；路径为空必须报告 disconnected/graph gap；filtered 在每次 citation 前复核 visibility；raw papers 与 compiled wiki 分层。fast 不运行 QMD、不做 broad content grep（需要扩面时报告限制，不自行升级）。
 
-fast 写 `retrieval-trace.json`：记录 commands（原文与参数）、文件数、读取页与行范围、命中数、bodies_read、retrieval_path，`escalated` 由命令类型推导；把 page-sections 的 page/start_line/end_line 写入 bodies_read（method=section），整页读取记 full read；不写 `evidence-pack.md`。
+fast 的 direct/index_only `retrieval-trace.json` 已由 query-prepare 生成（commands、bodies_read、retrieval_path、escalated）；只有 gap/premise_false 的覆盖扫描由本步追加真实命令。不要把 page-sections/整页读取补写进 trace；不写 `evidence-pack.md`。
 
 **strict**：读取本 skill 目录下的 `references/strict.md` 的 `retrieve_evidence (strict)` 部分，按 A–G 规则生成证据并写 evidence-pack.md 与 retrieval-trace.json。
 
@@ -167,7 +167,7 @@ retrieval-plan.md（strict）/ candidate evidence + allowed wiki/QMD pages
 
 #### 产出
 
-retrieval-trace.json（fast）；retrieval-trace.json + evidence-pack.md（strict）
+retrieval-trace.json（fast direct/index_only 已由 query-prepare 写出；gap/premise_false 在本步补齐）；evidence-pack.md（strict）
 
 #### 验收
 
@@ -185,23 +185,23 @@ retrieval-trace.json（fast）；retrieval-trace.json + evidence-pack.md（stric
 
 #### 执行
 
-profile=fast（默认）：不写长篇 claim matrix。从 retrieval-trace.json 与已读页面证据合成简短 query-answer.md（不必有 evidence-pack.md）；保留 `Based on the wiki`、Pages consulted、Gaps、Source code、citations 与 lifecycle；不复制整页。answer-validation.md 只写紧凑的 claim→citation→trust 表；不启动独立审计。
+profile=fast（默认）：不写长篇 claim matrix。直接用 brief 的 inline `evidence`（含页与行范围）与 retrieval-trace.json 合成简短 query-answer.md（不必有 evidence-pack.md）；保留 `Based on the wiki`、Pages consulted、Gaps、Source code、citations 与 lifecycle；不复制整页。**不写 answer-validation.md**（query-finish 从答案自动生成 claim→citation→trust 表）；不启动独立审计。
 
 fast 答案必须满足：
 - index-only 开头声明 `index-only answer — page bodies not read; facts below are from page summaries and may miss nuance`。
 - premise_false 开头写明“问题预设不成立 / 库内无证据支持该预设”，仅此 shape 允许至多一句库外说明并标注 `outside-wiki knowledge (not evidence)`，answer-validation 记 `outside_wiki_claim=true`。
 - 不适用 `Source code:` 时写 `Source code: not applicable`；whole-read 写 `full read`，不得写 `section`。
-- 每个 cited page 标 lifecycle/updated；contradictions 呈现而不抹平；多跳显示 typed chain/hop count/reverse/untyped；filtered 不提 excluded pages。
+- 每个 cited page 标 lifecycle/updated 与 read_mode（full read/section）；contradictions 呈现而不抹平；多跳显示 typed chain/hop count/reverse/untyped；filtered 不提 excluded pages。
 
 **strict**：读取本 skill 目录下的 `references/strict.md` 的 `synthesize_answer (strict)` 部分，执行完整规则（含 pinned、project source_cwd、claim→citation→trust 校验）。
 
 #### 输入
 
-query-context.md + query-profile.json + retrieval-trace.json（strict 另含 evidence-pack.md）
+query-context.md + query-profile.json + candidate-evidence.json（fast 内联 evidence）+ retrieval-trace.json（strict 另含 evidence-pack.md）
 
 #### 产出
 
-query-answer.md + answer-validation.md
+query-answer.md（fast；answer-validation.md 由 query-finish 自动生成）+ answer-validation.md（strict）
 
 #### 验收
 
@@ -219,7 +219,7 @@ query-answer.md + answer-validation.md
 
 #### 执行
 
-fast（默认）：运行 `graph-wiki query-finish --vault "<vault>" --artifacts "{{artifacts_dir}}" --json`。该命令先做全量确定性检查（`ok=true` 才继续），再用 `query_id` 幂等追加唯一 QUERY 行，随后执行带日志的最终检查与 `query-log-check --verify-ids`，并把结果写入 `query-check.json`、`query-log-check.json` 与 `query-completion.md`。这是 fast 唯一的最终提交命令；不要再单独运行 query_check、log-append 或 query-log-check。命令返回 `ok=true` 后直接进入 log_query 的交付步骤。若旧 CLI 没有 `query-finish`：回退为 strict 参考中的手工检查、`log-append --idempotency-key query_id` 与 `query-log-check`，并写 query-completion.md；标注 fallback。
+fast（默认）：运行 `graph-wiki query-finish --vault "<vault>" --artifacts "{{artifacts_dir}}"`。该命令先为 fast 从 query-answer.md 的 citations 与 cited page frontmatter 自动生成 answer-validation.md，再做全量确定性检查（`ok=true` 才继续），再用 `run_id` 幂等追加本轮 QUERY 行，随后执行带日志的最终检查与 `query-log-check --verify-ids`，并把结果写入 `query-check.json`、`query-log-check.json` 与 `query-completion.md`。这是 fast 唯一的最终提交命令；不要再单独运行 query_check、log-append 或 query-log-check。命令返回 `ok=true` 后直接进入 log_query 的交付步骤。若旧 CLI 没有 `query-finish`：回退为 strict 参考中的手工检查、`log-append --idempotency-key run_id` 与 `query-log-check`，并写 query-completion.md；标注 fallback。
 
 **strict**：读取本 skill 目录下的 `references/strict.md` 的 `deterministic_check (strict)` 部分，运行 query_check 并写 query-check.json；随后在 log_query 用 query-finish 完成提交与最终检查。
 
@@ -229,11 +229,11 @@ query artifacts + query-profile.json + query-context.md + retrieval-trace.json +
 
 #### 产出
 
-query-check.json（fast 另含唯一 QUERY log、query-log-check.json、query-completion.md）
+query-check.json + answer-validation.md（fast 自动生成，另含本轮 QUERY log、query-log-check.json、query-completion.md）
 
 #### 验收
 
-读取 query-check.json：`ok` 为 true、`errors` 为空、`stage` 为 all，且其中 `profile`、`query_id` 与 query-profile.json/query-context.md 一致；保留真实命令退出码。fast 还必须确认 query-finish 返回 `ok=true`、query-log-check.json 的 `ok=true`、log.md 中恰有一条该 `query_id` 的 QUERY 行且 `query-completion.md` 存在（该命令本身就是独立确定性验收，不要再重跑同一检查）；strict 按本 skill 目录下的 `references/strict.md` 的 `deterministic_check` 与 `log_query` 验收。若 errors 指向更早的 artifact，回到对应 Producer 修正后重跑本步；不得手改 query-check.json。
+读取 query-check.json：`ok` 为 true、`errors` 为空、`stage` 为 all，且其中 `profile`、`query_id` 与 query-profile.json/query-context.md 一致；保留真实命令退出码。fast 还必须确认 query-finish 返回 `ok=true`、query-log-check.json 的 `ok=true`、log.md 中恰有一条该 `query_id` 且 `run_id` 为 artifacts 目录名的 QUERY 行、且 `query-completion.md` 存在（该命令本身就是独立确定性验收，不要再重跑同一检查）；strict 按本 skill 目录下的 `references/strict.md` 的 `deterministic_check` 与 `log_query` 验收。若 errors 指向更早的 artifact，回到对应 Producer 修正后重跑本步；不得手改 query-check.json。
 
 #### 流程控制
 
@@ -247,7 +247,7 @@ query-check.json（fast 另含唯一 QUERY log、query-log-check.json、query-co
 
 #### 执行
 
-1. fast（默认）：QUERY 日志、query-check.json、query-log-check.json 与 query-completion.md 已由 step 6 的 query-finish 完成；不要再次 append，也不要重写这些文件。若 step 6 走了旧 CLI 的 fallback，本步只确认手工 append/校验/completion 已存在且日志唯一，不要重复 append。
+1. fast（默认）：QUERY 日志、query-check.json、query-log-check.json 与 query-completion.md 已由 step 6 的 query-finish 完成；不要再次 append，也不要重写这些文件。若 step 6 走了旧 CLI 的 fallback，本步只确认手工 append/校验/completion 已存在且本轮（run_id）日志唯一，不要重复 append。
 2. **strict**：读取本 skill 目录下的 `references/strict.md` 的 `log_query (strict)` 部分，用 query-finish 提交（或 fallback）并做最终验收。
 3. 提交事务唯一会写的 vault 文件是 log.md；禁止修改 pages、index、hot、_insights、manifest、QMD、pack 或 source project。
 4. 交付：读取 query-answer.md，把其内容作为最终用户答案；若含写入请求只提供正确 workflow 路由。确认 query-completion.md 存在。
@@ -259,11 +259,11 @@ query-check.json（fast 另含唯一 QUERY log、query-log-check.json、query-co
 
 #### 产出
 
-唯一 QUERY log + query-completion.md + 最终答案
+本轮 QUERY log + query-completion.md + 最终答案
 
 #### 验收
 
-1. fast：确认 step 6 的 query-finish 返回 `ok=true`、query-check.json 与 query-log-check.json 均 `ok=true`、query-completion.md 存在，且日志中恰有一条该 query_id 的 QUERY 行（query_id 与 `graph-wiki query-id "<question>"` 重算一致，query 与 query-profile.json 的 question 一致，result_pages 与 query-check.json 的 result_pages 一致，mode/filtered/retrieval/escalated 与 trace 一致，pinned 的 pack_id/version 真实）；strict 按本 skill 目录下的 `references/strict.md` 的 `log_query` 验收。
+1. fast：确认 step 6 的 query-finish 返回 `ok=true`、query-check.json 与 query-log-check.json 均 `ok=true`、query-completion.md 存在，且日志中恰有一条该 query_id 且 `run_id` 为 artifacts 目录名的 QUERY 行（query_id 与 `graph-wiki query-id "<question>"` 重算一致，query 与 query-profile.json 的 question 一致，result_pages 与 query-check.json 的 result_pages 一致，mode/filtered/retrieval/escalated 与 trace 一致，pinned 的 pack_id/version 真实）；strict 按本 skill 目录下的 `references/strict.md` 的 `log_query` 验收。
 
 2. fast/strict 均需：文件系统审计确认除 log.md 和 artifacts 外零写入，QMD index/source project/pages/index/hot/manifest/pack 未变化。
 

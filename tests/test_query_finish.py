@@ -63,6 +63,7 @@ def make_case(tmp_path: Path, *, answer: bool = True):
                 "vault_selector": None,
                 "question": question,
                 "query_id": identifier,
+                "run_id": artifacts.name,
             }
         ),
         encoding="utf-8",
@@ -105,7 +106,7 @@ def make_case(tmp_path: Path, *, answer: bool = True):
             {
                 "candidates": [{"page": "concepts/page-one.md"}],
                 "candidate_count": 1,
-                "candidate_limit": 3,
+                "candidate_limit": 2,
                 "retrieval_path": "whole_read",
                 "qmd": {"status": "unavailable"},
             }
@@ -168,6 +169,21 @@ def test_finish_commits_once_and_is_idempotent(tmp_path: Path) -> None:
     assert (vault / "log.md").read_text(encoding="utf-8").count('QUERY query_id="' + identifier) == 1
 
 
+def test_finish_regenerates_fast_answer_validation(tmp_path: Path) -> None:
+    vault, artifacts, _identifier = make_case(tmp_path)
+    validation = artifacts / "answer-validation.md"
+    validation.unlink()
+    proc = _run(tmp_path, "query-finish", "--vault", str(vault), "--artifacts", str(artifacts))
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["ok"] is True
+    text = validation.read_text(encoding="utf-8")
+    assert "auto-generated" in text
+    assert "[[page-one]]" in text
+    assert "lifecycle: draft" in text
+    assert "updated: 2026-12-24" in text
+
+
 def test_finish_refuses_to_append_when_artifact_check_fails(tmp_path: Path) -> None:
     vault, artifacts, _identifier = make_case(tmp_path, answer=False)
     before = (vault / "log.md").read_text(encoding="utf-8")
@@ -183,7 +199,8 @@ def test_finish_reports_existing_log_mismatch_without_duplicating(tmp_path: Path
     vault, artifacts, identifier = make_case(tmp_path)
     (vault / "log.md").write_text(
         f'- [2026-12-24T00:00:00Z] QUERY query_id="{identifier}" '
-        'query="example question" result_pages=9 mode=normal retrieval=live escalated=false\n',
+        f'query="example question" result_pages=9 mode=normal retrieval=live escalated=false '
+        f'run_id="{artifacts.name}"\n',
         encoding="utf-8",
     )
     proc = _run(tmp_path, "query-finish", "--vault", str(vault), "--artifacts", str(artifacts))
@@ -191,3 +208,42 @@ def test_finish_reports_existing_log_mismatch_without_duplicating(tmp_path: Path
     assert "differs" in proc.stderr
     text = (vault / "log.md").read_text(encoding="utf-8")
     assert text.count('QUERY query_id="' + identifier) == 1
+
+
+def test_finish_appends_new_run_for_same_question(tmp_path: Path) -> None:
+    vault, artifacts, identifier = make_case(tmp_path)
+    (vault / "log.md").write_text(
+        f'- [2026-12-24T00:00:00Z] QUERY query_id="{identifier}" '
+        'query="example question" result_pages=9 mode=normal retrieval=live escalated=false '
+        'run_id="previous-run"\n',
+        encoding="utf-8",
+    )
+    proc = _run(tmp_path, "query-finish", "--vault", str(vault), "--artifacts", str(artifacts))
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["ok"] is True
+    assert result["log"]["status"] == "appended"
+    text = (vault / "log.md").read_text(encoding="utf-8")
+    assert text.count('QUERY query_id="' + identifier) == 2
+    assert f'run_id="{artifacts.name}"' in text
+    check = _run(tmp_path, "query-log-check", "--vault", str(vault), "--verify-ids")
+    assert check.returncode == 0, check.stderr
+
+
+def test_finish_appends_new_run_after_legacy_line_without_run_id(tmp_path: Path) -> None:
+    vault, artifacts, identifier = make_case(tmp_path)
+    (vault / "log.md").write_text(
+        f'- [2026-12-24T00:00:00Z] QUERY query_id="{identifier}" '
+        'query="example question" result_pages=9 mode=normal retrieval=live escalated=false\n',
+        encoding="utf-8",
+    )
+    proc = _run(tmp_path, "query-finish", "--vault", str(vault), "--artifacts", str(artifacts))
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["ok"] is True
+    assert result["log"]["status"] == "appended"
+    text = (vault / "log.md").read_text(encoding="utf-8")
+    assert text.count('QUERY query_id="' + identifier) == 2
+    assert f'run_id="{artifacts.name}"' in text
+    check = _run(tmp_path, "query-log-check", "--vault", str(vault), "--verify-ids")
+    assert check.returncode == 0, check.stderr

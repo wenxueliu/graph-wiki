@@ -4458,7 +4458,7 @@ def build_parser() -> argparse.ArgumentParser:
     qf = sub.add_parser(
         "query-finish",
         help=(
-            "commit one query invocation: validate artifacts, append the unique QUERY line, "
+            "commit one query invocation: validate artifacts, append the run's QUERY line, "
             "re-validate with the log, and write query-completion.md"
         ),
     )

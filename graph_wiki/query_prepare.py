@@ -4,8 +4,8 @@ The fast query workflow spends most of its wall time in model/tool round trips,
 not in the CLI. This module folds the mechanical part of steps 2 and 3 into one
 call: clean the invocation, derive the stable query id, run the GraphRAG
 pre-pass (before any page body is opened), choose the shape/scale constants and
-write the pre-answer artifacts. The agent still does the semantic work: scope,
-premise judgement, reading evidence and writing the answer.
+write the pre-answer artifacts and inline the candidate evidence. The agent still
+does the semantic work: scope, premise judgement and writing the answer.
 
 It is deliberately read-only with respect to the vault. All writes go to the
 invocation-scoped artifacts directory.
@@ -22,6 +22,7 @@ from typing import Any, Iterable
 
 from graph_wiki.frontmatter import frontmatter_block, scalar, tags as frontmatter_tags
 from graph_wiki.graphrag import query as graph_query
+from graph_wiki.page_sections import evidence_for_pages, term_variants
 from graph_wiki.query_log import query_id as stable_query_id
 
 _ROUTE_RE = re.compile(r"^\s*/?wiki[-_]query\b\s*", re.IGNORECASE)
@@ -29,6 +30,9 @@ _SELECTOR_RE = re.compile(r"^\s*@([\w.-]+)\s+")
 _PROFILE_RE = re.compile(r"^\s*--(strict|fast)\b\s*", re.IGNORECASE)
 _BLOCKED_TAG_RE = re.compile(r"visibility/[A-Za-z0-9_-]+", re.IGNORECASE)
 DEFAULT_BLOCKED_TAGS = ("visibility/internal", "visibility/pii")
+FAST_CANDIDATE_LIMIT = 2
+FAST_EVIDENCE_SECTIONS = 5
+FAST_WHOLE_PAGE_BODY_LINES = 100
 
 
 class QueryPrepareError(ValueError):
@@ -144,6 +148,126 @@ def _candidate_entry(candidate: dict[str, Any]) -> dict[str, Any]:
         "score": candidate.get("score", 0.0),
         "summary": candidate.get("summary", ""),
         "tier": candidate.get("tier", ""),
+    }
+
+
+def _intent_terms(query_terms: Iterable[str]) -> list[str]:
+    """Expand query terms with the CJK/alphanumeric fragments used for sections."""
+    seen: set[str] = set()
+    joined: list[str] = []
+    for value in query_terms:
+        for term in [str(value), *sorted(term_variants(str(value)))]:
+            folded = term.strip().casefold()
+            if folded and folded not in seen:
+                seen.add(folded)
+                joined.append(folded)
+    return joined
+
+
+def _intent_score(candidate: dict[str, Any], terms: Iterable[str]) -> float:
+    title = str(candidate.get("title") or "").casefold()
+    summary = str(candidate.get("summary") or "").casefold()
+    score = 0.0
+    for term in terms:
+        if term in title:
+            score += 3.0
+        if term in summary:
+            score += 1.0
+    return score
+
+
+def _narrow_pages(
+    pages: list[str],
+    candidate_map: dict[str, dict[str, Any]],
+    terms: Iterable[str],
+    limit: int,
+) -> list[str]:
+    """Keep at most *limit* pages, ordered by query-term coverage of metadata."""
+    ranked = sorted(
+        enumerate(pages),
+        key=lambda pair: (
+            -_intent_score(candidate_map.get(pair[1], {}), terms),
+            pair[0],
+        ),
+    )
+    return [page for _, page in ranked[:limit]]
+
+
+def _evidence_bodies(evidence_pages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    bodies: list[dict[str, str]] = []
+    for page in evidence_pages:
+        for selection in page.get("selections") or []:
+            bodies.append({
+                "page": str(page.get("page") or ""),
+                "lines": f"L{selection['start_line']}-L{selection['end_line']}",
+                "method": "full read" if page.get("read_mode") == "full" else "section",
+            })
+    return bodies
+
+
+def _trace_argv(
+    *,
+    invocation: str | None,
+    raw_original: str,
+    artifacts: Path,
+    vault_override: str | None,
+    profile_override: str | None,
+    query_shape_override: str | None,
+    mode_override: str | None,
+    index_only_override: bool,
+    filtered_override: bool,
+    blocked_tags_value: str | None,
+) -> list[str]:
+    argv = ["graph-wiki", "query-prepare"]
+    if invocation is not None:
+        argv += ["--invocation", raw_original]
+    else:
+        argv.append(raw_original)
+    argv += ["--artifacts", str(artifacts)]
+    if vault_override:
+        argv += ["--vault", vault_override]
+    if profile_override:
+        argv += ["--profile", profile_override]
+    if query_shape_override:
+        argv += ["--query-shape", query_shape_override]
+    if mode_override:
+        argv += ["--mode", mode_override]
+    if blocked_tags_value is not None:
+        argv += ["--blocked-tags", blocked_tags_value]
+    if index_only_override:
+        argv.append("--index-only")
+    if filtered_override:
+        argv.append("--filtered")
+    return argv
+
+
+def _trace_payload(
+    *,
+    argv: list[str],
+    retrieval_path: str,
+    evidence_pages: list[dict[str, Any]],
+    pages_read: int,
+    qmd_status: str,
+) -> dict[str, Any]:
+    return {
+        "retrieval_path": retrieval_path,
+        "escalated": False,
+        "commands": [
+            {
+                "argv": argv,
+                "purpose": "GraphRAG pre-pass and inline evidence extraction",
+                "exit": 0,
+            }
+        ],
+        "files_scanned": pages_read,
+        "hits": sum(len(page.get("selections") or []) for page in evidence_pages),
+        "bodies_read": _evidence_bodies(evidence_pages),
+        "raw_sources_consulted": [],
+        "qmd": {"status": qmd_status, "ran": False},
+        "notes": (
+            "fast profile: query-prepare extracted inline evidence; the agent made no "
+            "page-body reads."
+        ),
     }
 
 
@@ -359,11 +483,29 @@ def prepare_query(
             shape = "gap"
 
     retrieval_path = _retrieval_path(shape, scale)
-    candidate_limit = 3 if profile == "fast" else 10
+    candidate_limit = FAST_CANDIDATE_LIMIT if profile == "fast" else 10
+    should_read = [str(item) for item in prepass.get("should_read") or []]
+    candidate_map = {
+        str(item.get("page")): _candidate_entry(item)
+        for item in prepass.get("candidates") or []
+        if item.get("page")
+    }
+    evidence_terms = _intent_terms(stats.get("query_terms") or [clean_question])
+    if profile == "fast":
+        candidate_pool = should_read if should_read else [
+            str(item.get("page")) for item in prepass.get("candidates") or [] if item.get("page")
+        ]
+        evidence_pages = _narrow_pages(candidate_pool, candidate_map, evidence_terms, candidate_limit)
+        brief_should_read = [] if index_only else evidence_pages
+    else:
+        evidence_pages = []
+        brief_should_read = should_read
     if index_only or shape in {"gap", "premise_false"}:
         read_budget = 0
+    elif profile == "fast":
+        read_budget = len(evidence_pages)
     elif scale == "small":
-        read_budget = len(prepass.get("should_read") or [])
+        read_budget = len(should_read)
     else:
         read_budget = 2
 
@@ -374,6 +516,7 @@ def prepare_query(
         "vault_selector": parsed["vault_selector"],
         "question": clean_question,
         "query_id": identifier,
+        "run_id": artifacts.name,
     }
     _atomic_write_json(artifacts / "query-profile.json", profile_payload)
     _atomic_write_json(artifacts / "graph-prepass.json", prepass)
@@ -414,17 +557,46 @@ def prepare_query(
         ),
     )
 
-    should_read = [str(item) for item in prepass.get("should_read") or []]
-    candidate_map = {
-        str(item.get("page")): _candidate_entry(item)
-        for item in prepass.get("candidates") or []
-        if item.get("page")
-    }
+    inline_evidence: list[dict[str, Any]] = []
+    if (
+        profile == "fast"
+        and shape == "direct"
+        and not index_only
+        and evidence_pages
+    ):
+        extracted = evidence_for_pages(
+            vault,
+            evidence_pages,
+            terms=evidence_terms,
+            max_sections=FAST_EVIDENCE_SECTIONS,
+            whole_page_body_lines=FAST_WHOLE_PAGE_BODY_LINES,
+        )
+        inline_evidence = extracted["pages"]
+    bodies = _evidence_bodies(inline_evidence)
+    trace_written = False
+    if profile == "fast" and shape == "direct":
+        trace = _trace_payload(
+            argv=_trace_argv(
+                invocation=invocation,
+                raw_original=raw_original,
+                artifacts=artifacts,
+                vault_override=vault_override,
+                profile_override=profile_override,
+                query_shape_override=query_shape_override,
+                mode_override=mode_override,
+                index_only_override=index_only_override,
+                filtered_override=filtered_override,
+                blocked_tags_value=blocked_tags_value,
+            ),
+            retrieval_path=retrieval_path,
+            evidence_pages=inline_evidence,
+            pages_read=len(evidence_pages),
+            qmd_status=qmd_status,
+        )
+        _atomic_write_json(artifacts / "retrieval-trace.json", trace)
+        trace_written = True
     if profile == "fast":
-        source_pages = should_read if should_read else [
-            str(item.get("page")) for item in prepass.get("candidates") or [] if item.get("page")
-        ]
-        chosen_pages = source_pages[:candidate_limit]
+        chosen_pages = evidence_pages
         candidates = [
             candidate_map.get(page)
             or {"page": page, "title": "", "score": 0.0, "summary": "", "tier": ""}
@@ -437,12 +609,15 @@ def prepare_query(
             "retrieval_path": retrieval_path,
             "vault_pages": vault_pages,
             "qmd": {"status": qmd_status, "ran": False},
-            "next_read_set": [] if index_only else should_read[:read_budget],
-            "bodies_read": [],
+            "evidence_terms": evidence_terms,
+            "evidence": inline_evidence,
+            "next_read_set": [] if (index_only or inline_evidence) else evidence_pages[:read_budget],
+            "bodies_read": bodies,
         }
         _atomic_write_json(artifacts / "candidate-evidence.json", candidate_evidence)
 
-    # Keep the brief compact: point at policy files instead of repeating them.
+    # Point at policy files instead of repeating them; fast evidence is inline
+    # on purpose so the agent needs no additional page-body round trip.
     owner_rules_path = str((context.get("owner_rules") or {}).get("path") or "")
     writing_profile_path = str((context.get("writing_profile") or {}).get("path") or "")
     brief = {
@@ -465,12 +640,18 @@ def prepare_query(
         "qmd_status": qmd_status,
         "answer_type": str(prepass.get("answer_type") or ""),
         "query_terms": list(stats.get("query_terms") or []),
-        "should_read": should_read,
+        "evidence_terms": evidence_terms,
+        "should_read": brief_should_read,
         "read_budget": read_budget,
         "candidate_limit": candidate_limit,
-        "candidates": [
-            _candidate_entry(item) for item in prepass.get("candidates") or []
-        ][:candidate_limit],
+        "candidates": (
+            candidates
+            if profile == "fast"
+            else [
+                _candidate_entry(item) for item in prepass.get("candidates") or []
+            ][:candidate_limit]
+        ),
+        "evidence": inline_evidence,
         "path": prepass.get("path") or [],
         "path_length": prepass.get("path_length"),
         "path_edges": prepass.get("path_edges") or [],
@@ -484,6 +665,11 @@ def prepare_query(
             "candidate_evidence": (
                 str(artifacts / "candidate-evidence.json")
                 if profile == "fast"
+                else ""
+            ),
+            "retrieval_trace": (
+                str(artifacts / "retrieval-trace.json")
+                if trace_written
                 else ""
             ),
         },

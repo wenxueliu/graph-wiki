@@ -12,7 +12,7 @@ from graph_wiki.query_log import (
 )
 
 
-def _line(question: str, **overrides: str) -> str:
+def _line(question: str, *, run_id: str = "run-1", **overrides: str) -> str:
     fields = {
         "query_id": query_id(question),
         "query": question,
@@ -20,14 +20,18 @@ def _line(question: str, **overrides: str) -> str:
         "mode": "normal",
         "retrieval": "live",
         "escalated": "false",
+        "run_id": run_id,
     }
     fields.update(overrides)
-    return (
+    line = (
         f'- [2026-12-04T00:00:00Z] QUERY query_id="{fields["query_id"]}" '
         f'query="{fields["query"]}" result_pages={fields["result_pages"]} '
         f'mode={fields["mode"]} retrieval={fields["retrieval"]} '
         f"escalated={fields['escalated']}"
     )
+    if fields.get("run_id"):
+        line += f' run_id="{fields["run_id"]}"'
+    return line
 
 
 def _write_log(vault: Path, *lines: str) -> Path:
@@ -69,6 +73,7 @@ def test_parse_query_line_handles_escaped_quote() -> None:
     assert fields is not None
     assert fields["query"] == 'what is a "cue" frame?'
     assert fields["escalated"] == "false"
+    assert fields["run_id"] == "run-1"
     assert parse_query_line("- [x] INGEST_DOCUMENT source=foo") is None
 
 
@@ -85,7 +90,19 @@ def test_check_query_log_flags_duplicates(tmp_path: Path) -> None:
     _write_log(tmp_path, _line(question), _line(question))
     report = check_query_log(tmp_path)
     assert report["ok"] is False
-    assert any("duplicate query_id" in item["message"] for item in report["errors"])
+    assert any("duplicate QUERY entry" in item["message"] for item in report["errors"])
+
+
+def test_check_query_log_allows_same_question_with_new_run(tmp_path: Path) -> None:
+    question = "巴菲特什么时候去世的？"
+    _write_log(
+        tmp_path,
+        _line(question, run_id="run-1"),
+        _line(question, run_id="run-2", result_pages="3"),
+    )
+    report = check_query_log(tmp_path, verify_ids=True)
+    assert report["ok"] is True, report["errors"]
+    assert report["entries"] == 2
 
 
 def test_check_query_log_flags_malformed_line(tmp_path: Path) -> None:

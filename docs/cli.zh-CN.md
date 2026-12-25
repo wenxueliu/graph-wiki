@@ -606,9 +606,9 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 |---|---|
 | `graph-query <vault> <question>` | 只读 wikilink 索引回答问题，不打开页面正文 |
 | `query-id <question>` | 为问题生成稳定的 `QUERY` 日志 id（剥离路由 token、归一空白；不访问 vault） |
-| `query-prepare --artifacts <dir>` | 清理一次 live invocation、生成 query id、运行 GraphRAG pre-pass，并写出 `query-profile.json`/`query-context.md`/`graph-prepass.json`（fast 模式还写 `candidate-evidence.json`），不打开页面正文 |
-| `query-log-check --vault <vault>` | 校验已追加的 `QUERY` 行：格式、枚举、重复 id；`--verify-ids` 同时按问题重算每个 id |
-| `query-finish --artifacts <dir>` | 校验查询 artifacts、幂等追加唯一 `QUERY` 行、带日志重新校验，并写出 `query-completion.md` |
+| `query-prepare --artifacts <dir>` | 清理一次 live invocation、生成 query id、运行 GraphRAG pre-pass，并写出 `query-profile.json`/`query-context.md`/`graph-prepass.json`；fast 路径随后只读取最多 2 个候选页，以内联锚定章节（或短页整页）并写出 `candidate-evidence.json` + `retrieval-trace.json` |
+| `query-log-check --vault <vault>` | 校验已追加的 `QUERY` 行：格式、枚举、重复的 `query_id`+`run_id` 记录；`--verify-ids` 同时按问题重算每个 id |
+| `query-finish --artifacts <dir>` | 校验查询 artifacts、幂等追加本轮的 `QUERY` 行、带日志重新校验、写出 `query-completion.md`，并为 fast 重新生成 `answer-validation.md` |
 | `page-sections <pages...>` | 按标题锚定提取 Markdown 章节及其精确行范围，用于定向阅读 |
 | `graph-analyse <vault>` | 枢纽节点、社区、意外连接——纯 Python，无额外依赖 |
 | `graph <vault> <subcommand>` | NetworkX 图谱查询：`paths`、`neighbors`、`centrality`、`tag-subgraph`、`communities`、`stats`（需要 `pip install graph-wiki-skills[graph]`） |
@@ -670,7 +670,8 @@ graph-wiki text-document-read /tmp/document-plan.json --document-id doc-...
 graph-wiki log-append ~/brain --event QUERY --field query_id="q-..." \
   --field query="what changed" --field result_pages=3 \
   --field mode=normal --field retrieval=live --field escalated=false \
-  --bare mode --bare retrieval --idempotency-key query_id
+  --field run_id="graph-wiki-wiki-query-..." \
+  --bare mode --bare retrieval --idempotency-key run_id
 graph-wiki text-ingest-outline /tmp/document-plan.json --document-id doc-... \
   --markdown /tmp/doc-outline.md --output /tmp/doc-outline.json --pretty
 graph-wiki text-document-read /tmp/document-plan.json --document-id doc-... \
@@ -726,13 +727,15 @@ graph-wiki ast-extract ./src --pretty
 `query-prepare` 与 `query-finish` 是 live `wiki-query` fast 路径的确定性首尾。准备阶段读取 artifacts
 目录中已解析的 `wiki-context.json`（必须先运行 wiki-context 解析器），清理路由 token、生成稳定 query id、
 在打开任何页面正文之前运行 GraphRAG pre-pass、应用文档化的 shape/scale 常量，并只打印一份紧凑 JSON
-brief，避免反复复述完整 context。fast 模式从 `should_read` 写出候选集（上限 3 个）；pinned 检索仍走
-独立 pack search 路径。`query-finish` 先运行不带日志的 `scripts/query_check.py`，失败就拒绝追加；随后
-以字段名 `query_id` 作为幂等键追加唯一 `QUERY` 行，再运行带 `--expect-logged` 的检查与
-`query-log-check --verify-ids`，并写出 `query-completion.md`。同一确定性 id 已有 `QUERY` 行时不会重复
-追加；如果既有行的字段与当前答案上下文不一致，命令会报告差异而不是写第二行。`page-sections` 返回
-按标题切分的章节（不把页面一级标题当章节）及原始行范围与 frontmatter 元数据，使 fast 路径可以引用
-锚定章节而不读整页。
+brief，避免反复复述完整 context。fast 模式把候选收窄到最多 2 个 `should_read` 页面，随后只读取
+这些页面，把锚定章节（或短页整页）内联进 `candidate-evidence.json` 与 brief，并写出
+`retrieval-trace.json`；pinned 检索仍走独立 pack search 路径。`query-finish` 先从答案重新生成紧凑的
+fast `answer-validation.md`，再运行不带日志的 `scripts/query_check.py`，失败就拒绝追加；随后以字段名
+`run_id` 作为幂等键追加本轮的 `QUERY` 行（run id 是本轮 invocation 的 artifacts 目录名），再运行带
+`--expect-logged` 的检查与 `query-log-check --verify-ids`，并写出 `query-completion.md`。
+`query-log-check` 允许同一个 `query_id` 有多行，只要它们来自不同的 run；同一 run 重试不会重复追加，
+同一 run 的既有行若与当前答案上下文不一致，命令会报告差异而不是写第二行。`page-sections` 返回
+按标题切分的章节（不把页面一级标题当章节）及原始行范围与 frontmatter 元数据，用于定向人工阅读。
 
 `log-append` 是结构化 `log.md` 事件的唯一写入者。`log.md` 只保留当月：当追加跨入新的月份时，已结束
 的月份原样移入 `_meta/log/<YYYY-MM>.md`，因此追加成本只与当月规模相关，而不随全部历史增长。滚动只在

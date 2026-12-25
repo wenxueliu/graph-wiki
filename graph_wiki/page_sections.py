@@ -183,8 +183,19 @@ def extract_sections(
         if len(selected) >= max_sections:
             break
     selected.sort(key=lambda item: item["start_line"])
+    return {
+        "metadata": _metadata(text),
+        "total_lines": len(lines),
+        "terms": term_list,
+        "headings": heading_list,
+        "selections": selected,
+        "matched": bool(selected),
+    }
+
+
+def _metadata(text: str) -> dict[str, Any]:
     front = frontmatter_block(text)
-    metadata = {
+    return {
         "title": scalar(front, "title"),
         "category": scalar(front, "category"),
         "summary": scalar(front, "summary"),
@@ -192,15 +203,80 @@ def extract_sections(
         "updated": scalar(front, "updated"),
         "tier": scalar(front, "tier"),
         "visibility": scalar(front, "visibility"),
+        "base_confidence": scalar(front, "base_confidence"),
         "tags": frontmatter_tags(front),
     }
+
+
+def evidence_for_pages(
+    vault: Path,
+    pages: Iterable[str],
+    *,
+    terms: Iterable[str] = (),
+    headings: Iterable[str] = (),
+    max_sections: int = 5,
+    whole_page_body_lines: int = 100,
+) -> dict[str, Any]:
+    """Return inline evidence for the fast query path.
+
+    A short page is returned as one body selection (the whole body, with its
+    original line range). A longer page returns its highest-scoring anchored
+    sections. This lets ``query-prepare`` deliver evidence without a second
+    model/tool round trip for page reads.
+    """
+    if max_sections < 1 or max_sections > 10:
+        raise SectionError("max_sections must be between 1 and 10")
+    if whole_page_body_lines < 1:
+        raise SectionError("whole_page_body_lines must be positive")
+    term_list = [str(item) for item in terms if str(item).strip()]
+    heading_list = [str(item) for item in headings if str(item).strip()]
+    results: list[dict[str, Any]] = []
+    for page in pages:
+        path = resolve_page(vault, page)
+        relative = path.relative_to(vault.resolve()).as_posix()
+        text = path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        body_start = _body_start(lines)
+        body_lines = len(lines) - body_start
+        if body_lines <= whole_page_body_lines:
+            content = "\n".join(lines[body_start:])
+            result = {
+                "metadata": _metadata(text),
+                "total_lines": len(lines),
+                "terms": term_list,
+                "headings": heading_list,
+                "selections": [
+                    {
+                        "heading": "",
+                        "heading_level": 0,
+                        "start_line": body_start + 1,
+                        "end_line": len(lines),
+                        "score": 0.0,
+                        "text": content,
+                    }
+                ] if content.strip() else [],
+                "matched": bool(content.strip()),
+            }
+            read_mode = "full"
+        else:
+            if not term_list and not heading_list:
+                raise SectionError("provide at least one --term or --heading for a long page")
+            result = extract_sections(
+                text, terms=term_list, headings=heading_list, max_sections=max_sections
+            )
+            read_mode = "section"
+        result["page"] = relative
+        result["body_lines"] = body_lines
+        result["read_mode"] = read_mode
+        results.append(result)
     return {
-        "metadata": metadata,
-        "total_lines": len(lines),
+        "schema_version": 1,
+        "vault": str(vault),
         "terms": term_list,
         "headings": heading_list,
-        "selections": selected,
-        "matched": bool(selected),
+        "max_sections": max_sections,
+        "whole_page_body_lines": whole_page_body_lines,
+        "pages": results,
     }
 
 
