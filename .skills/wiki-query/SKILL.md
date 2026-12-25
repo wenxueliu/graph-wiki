@@ -1,6 +1,6 @@
 ---
 name: wiki-query
-description: "只读查询 compiled Graph Wiki；默认 fast 路径（query-prepare 内联证据、单次检索、简短答案、确定性校验），显式 --strict 才启用完整证据链与独立审计；按 GraphRAG、索引、QMD、局部正文与多跳 typed graph 渐进检索"
+description: "只读查询 compiled Graph Wiki；默认 fast 路径由单次 query-run runtime 完成 context/query-prepare/证据内联/一次外部 synthesizer 综合/确定性校验/QUERY 日志，显式 --strict 才启用完整证据链与独立审计；按 GraphRAG、索引、QMD、局部正文与多跳 typed graph 渐进检索"
 ---
 
 # wiki-query
@@ -17,7 +17,7 @@ description: "只读查询 compiled Graph Wiki；默认 fast 路径（query-prep
 
 ## 运行产物隔离
 
-进入本 skill 时先绑定本次 invocation 的 `run_id` 与绝对 `artifacts_dir`。若父 workflow 已传入这两个值，原样继承；否则运行 `graph-wiki artifacts-create --workflow wiki-query`，解析其 JSON 输出后绑定。
+进入本 skill 时先绑定本次 invocation 的 `run_id` 与绝对 `artifacts_dir`。若父 workflow 已传入这两个值，原样继承；若本 skill 的某个步骤明确说明它会在一次调用内创建并返回 `run_id` 与 `artifacts_dir`，按该步骤说明执行并直接绑定其返回值；否则运行 `graph-wiki artifacts-create --workflow wiki-query`，解析其 JSON 输出后绑定。
 
 同一次 invocation 的步骤、重试和子 workflow 必须复用该绑定；调用子 workflow 时显式传递 `run_id` 与 `artifacts_dir`。新的顶层 invocation 必须重新创建，禁止搜索或复用 `latest`、上一次目录或其他会话目录。
 
@@ -41,7 +41,43 @@ strict 模式下，你是 Wiki Query 的只读证据审计者，未参与本次�
 
 ## 工作流
 
-### 1. 复用共享子 workflow 解析只读查询上下文 (`resolve_context`)
+### 1. fast 查询由单次确定性 query-run runtime 完成 (`run_fast_query`)
+
+#### 执行
+
+仅当 invocation 未显式带 `--strict` 且当前 retrieval mode 为 live 时，运行：
+
+`graph-wiki query-run --invocation "<原始 invocation>"`
+
+该命令自行创建本轮 invocation artifacts（不传 `{{artifacts_dir}}`，也不要在调用前 artifacts-create），并在 stdout JSON 的 `artifacts.artifacts_dir` 与 `run_id` 返回绑定。它在同一个调用内完成：解析 vault context、`query-prepare` 与内联证据、调用一个外部一次性 synthesizer 命令产生 query-answer.md、再经 `query-finish` 自动写 answer-validation、运行 query-check、按 run_id 幂等追加 QUERY 日志、运行 query-log-check 并写 query-completion.md。外部 synthesizer 的契约是从 stdin 读取完整 prompt、向 stdout 写 Markdown；一次模型综合、不得使用工具；默认命令名为 `graph-wiki-query-synthesizer`（放在 PATH 中）；CLI 调用方也可以用 `--synthesizer-command` 显式指定。
+
+返回 `ok=true` 且 `status=committed` 时，直接进入 log_query 交付，不要重跑 `resolve_context`、`query-prepare`、`query-finish`、`query_check` 或手工写答案/日志。把返回的 `answer`（与 query-answer.md 相同）作为最终用户答案。
+
+若返回 `status=fallback`（例如 pinned 检索、gap/premise_false、项目页需要完整 source-code 证据、没有 synthesizer）或 `status=synthesis_failed`/`check_failed`，本步按验收失败处理：保留 runtime 返回的 artifacts，然后按 on_fail 进入 resolve_context 走原有流程；不要再次运行 query-run，不要重写或重复追加日志。
+
+若 invocation 显式 `--strict`，本步不适用：不要调用 query-run；先按通用规则 artifacts-create，然后从 resolve_context 开始原有流程。pinned 检索若在本步执行 query-run 后会返回 `status=fallback`，按 on_fail 转入 resolve_context；也可以直接从 resolve_context 开始。
+
+#### 输入
+
+原始 invocation + 当前 CWD + 可用的外部 synthesizer 命令
+
+#### 产出
+
+query-answer.md + query-check.json + query-log-check.json + query-completion.md + query-run.json（由 query-run 在一次调用内创建 artifacts）
+
+#### 验收
+
+fast + live 路径：stdout 返回 `ok=true,status=committed`；runtime 返回的 artifacts 目录存在且包含 query-answer.md、query-check.json、query-log-check.json、query-completion.md 与 query-run.json；query-check.json 与 query-log-check.json 的 `ok` 均为 true；log.md 中恰有一条本轮 query_id 且 `run_id` 为 artifacts 目录名的 QUERY 行；stdout 的 `answer` 与 query-answer.md 一致，且 Based on the wiki、Pages consulted、Gaps、Source code、citations 与 lifecycle 完整。strict、pinned 或 runtime fallback/failed 属于本步不适用或按 on_fail 转入原有流程，不是重复调用的理由。
+
+#### 流程控制
+
+- 验收通过：转到 `log_query`。
+
+- 验收失败：返回 `resolve_context`。
+
+- 最多连续失败 `2` 次；达到上限后停止并报告阻塞。
+
+### 2. 复用共享子 workflow 解析只读查询上下文 (`resolve_context`)
 
 #### 执行
 
@@ -75,7 +111,7 @@ wiki-context.json + wiki-context.md
 
 - 最多连续失败 `3` 次；达到上限后停止并报告阻塞。
 
-### 2. 解析 vault、visibility/mode 并执行 GraphRAG 机械准备 (`resolve_and_classify`)
+### 3. 解析 vault、visibility/mode 并执行 GraphRAG 机械准备 (`resolve_and_classify`)
 
 #### 执行
 
@@ -111,7 +147,7 @@ query-profile.json + query-context.md + graph-prepass.json + candidate-evidence.
 
 - 最多连续失败 `3` 次；达到上限后停止并报告阻塞。
 
-### 3. 形成最小候选集（fast 已由 query-prepare 完成） (`rank_candidates`)
+### 4. 形成最小候选集（fast 已由 query-prepare 完成） (`rank_candidates`)
 
 #### 执行
 
@@ -141,7 +177,7 @@ candidate-evidence.json（fast 已由 query-prepare 写出，无新增）；cand
 
 - 最多连续失败 `4` 次；达到上限后停止并报告阻塞。
 
-### 4. 按需执行 section/full read 或 bounded typed graph traversal (`retrieve_evidence`)
+### 5. 按需执行 section/full read 或 bounded typed graph traversal (`retrieve_evidence`)
 
 #### 执行
 
@@ -181,7 +217,7 @@ retrieval-trace.json（fast direct/index_only 已由 query-prepare 写出；gap/
 
 - 最多连续失败 `4` 次；达到上限后停止并报告阻塞。
 
-### 5. 生成带 wikilink、trust annotation、gap 与 source path 的答案 (`synthesize_answer`)
+### 6. 生成带 wikilink、trust annotation、gap 与 source path 的答案 (`synthesize_answer`)
 
 #### 执行
 
@@ -215,7 +251,7 @@ query-answer.md（fast；answer-validation.md 由 query-finish 自动生成）+ 
 
 - 最多连续失败 `4` 次；达到上限后停止并报告阻塞。
 
-### 6. 运行确定性检查并提交 QUERY 日志 (`deterministic_check`)
+### 7. 运行确定性检查并提交 QUERY 日志 (`deterministic_check`)
 
 #### 执行
 
@@ -243,19 +279,19 @@ query-check.json + answer-validation.md（fast 自动生成，另含本轮 QUERY
 
 - 最多连续失败 `2` 次；达到上限后停止并报告阻塞。
 
-### 7. 交付答案（fast 的日志与完成报告已由 step 6 提交） (`log_query`)
+### 8. 交付答案（fast 的日志与完成报告已由 query-run 或 step 6 提交） (`log_query`)
 
 #### 执行
 
-1. fast（默认）：QUERY 日志、query-check.json、query-log-check.json 与 query-completion.md 已由 step 6 的 query-finish 完成；不要再次 append，也不要重写这些文件。若 step 6 走了旧 CLI 的 fallback，本步只确认手工 append/校验/completion 已存在且本轮（run_id）日志唯一，不要重复 append。
+1. fast（默认）：若 run_fast_query 成功返回 `status=committed`，QUERY 日志、query-check.json、query-log-check.json 与 query-completion.md 已由 query-run 的 query-finish 事务完成；若本次走的是旧 fast 流程，则已由 step 6 的 query-finish 完成。两者都不要再次 append、重写这些文件或重复运行 query-check。若 query-run 走了 fallback 后由旧 fast 流程完成，按旧 fast 验收。
 2. **strict**：读取本 skill 目录下的 `references/strict.md` 的 `log_query (strict)` 部分，用 query-finish 提交（或 fallback）并做最终验收。
 3. 提交事务唯一会写的 vault 文件是 log.md；禁止修改 pages、index、hot、_insights、manifest、QMD、pack 或 source project。
-4. 交付：读取 query-answer.md，把其内容作为最终用户答案；若含写入请求只提供正确 workflow 路由。确认 query-completion.md 存在。
+4. 交付：fast query-run 成功时使用其 stdout JSON 的 `answer`；否则读取 query-answer.md。把该内容作为最终用户答案；若含写入请求只提供正确 workflow 路由。确认 query-completion.md 存在。
 5. 日志与报告验证后输出 <promise>done</promise>。
 
 #### 输入
 
-已验证 query-answer.md + query-profile.json + query-check.json + query-context/retrieval trace + log.md
+已验证 query-answer.md 或 query-run 返回的 answer + query-profile.json + query-check.json + query-context/retrieval trace + log.md
 
 #### 产出
 
@@ -263,7 +299,7 @@ query-check.json + answer-validation.md（fast 自动生成，另含本轮 QUERY
 
 #### 验收
 
-1. fast：确认 step 6 的 query-finish 返回 `ok=true`、query-check.json 与 query-log-check.json 均 `ok=true`、query-completion.md 存在，且日志中恰有一条该 query_id 且 `run_id` 为 artifacts 目录名的 QUERY 行（query_id 与 `graph-wiki query-id "<question>"` 重算一致，query 与 query-profile.json 的 question 一致，result_pages 与 query-check.json 的 result_pages 一致，mode/filtered/retrieval/escalated 与 trace 一致，pinned 的 pack_id/version 真实）；strict 按本 skill 目录下的 `references/strict.md` 的 `log_query` 验收。
+1. fast：若 run_fast_query 成功，确认其返回 `ok=true,status=committed`、query-run.json 存在且 query-check.json 与 query-log-check.json 均 `ok=true`、query-completion.md 存在、日志中恰有一条该 query_id 且 `run_id` 为 artifacts 目录名的 QUERY 行，并确认交付内容与 stdout `answer` 一致；若走旧 fast，确认 step 6 的 query-finish 返回 `ok=true` 且同样满足上述日志/报告条件（query_id 与 `graph-wiki query-id "<question>"` 重算一致，query 与 query-profile.json 的 question 一致，result_pages 与 query-check.json 的 result_pages 一致，mode/filtered/retrieval/escalated 与 trace 一致，pinned 的 pack_id/version 真实）；strict 按本 skill 目录下的 `references/strict.md` 的 `log_query` 验收。
 
 2. fast/strict 均需：文件系统审计确认除 log.md 和 artifacts 外零写入，QMD index/source project/pages/index/hot/manifest/pack 未变化。
 

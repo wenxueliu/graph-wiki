@@ -151,6 +151,23 @@ def _candidate_entry(candidate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_CJK_LATIN_BOUNDARY = re.compile(
+    r"(?<=[\u3400-\u4dbf\u4e00-\u9fff])(?=[A-Za-z0-9])"
+    r"|(?<=[A-Za-z0-9])(?=[\u3400-\u4dbf\u4e00-\u9fff])"
+)
+
+
+def _graph_query_question(question: str) -> str:
+    """Separate adjacent CJK and Latin/digit runs for term-based retrieval.
+
+    The GraphRAG prepass splits its query into whitespace-delimited terms. A
+    mixed query such as ``开发多agent`` otherwise becomes one opaque term and
+    misses English title/tag matches for ``agent``. This only affects search
+    terms; the stored question and query id keep the user's original text.
+    """
+    return _CJK_LATIN_BOUNDARY.sub(" ", question)
+
+
 def _intent_terms(query_terms: Iterable[str]) -> list[str]:
     """Expand query terms with the CJK/alphanumeric fragments used for sections."""
     seen: set[str] = set()
@@ -455,7 +472,9 @@ def prepare_query(
 
     clean_question = parsed["question"]
     identifier = stable_query_id(clean_question)
-    prepass = graph_query(vault, clean_question, top_n=top, max_should_read=max_read)
+    prepass = graph_query(
+        vault, _graph_query_question(clean_question), top_n=top, max_should_read=max_read
+    )
     shape = (query_shape_override or _shape_from_prepass(prepass)).strip().lower()
     if shape not in {"direct", "gap", "premise_false"}:
         raise QueryPrepareError(f"invalid query shape: {shape}")

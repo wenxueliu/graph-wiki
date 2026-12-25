@@ -57,21 +57,22 @@ Agent 历史与网络研究仍使用上表中各自的专用 skill。
 
 | Skill | 作用 | Slash command |
 |---|---|---|
-| `wiki-query` | 只读地从当前已编译 wiki（live vault）给出带引用的回答——默认 **fast** 模式使用 GraphRAG pre-pass、最多 2 个候选并内联证据、自动生成校验、最小 artifacts 与随 skill 安装的确定性校验脚本；`--strict` 才恢复完整证据链、QMD/索引排名与独立审计；小库直接整页读取相关页，gap 问题走覆盖扫描，无依据的预设一律拒绝；`WIKI_RETRIEVAL_MODE=pinned` 时改从发布 pack 回答 | `/wiki-query [--strict]` |
+| `wiki-query` | 只读地从当前已编译 wiki（live vault）给出带引用的回答——默认 **fast** 模式由单次 `query-run` runtime 完成（context、GraphRAG pre-pass、最多 2 个候选并内联证据、一次外部综合、自动生成校验与 QUERY 日志）；`--strict` 才恢复完整证据链、QMD/索引排名与独立审计；小库直接整页读取相关页，gap 问题走覆盖扫描，无依据的预设一律拒绝；`WIKI_RETRIEVAL_MODE=pinned` 时改从发布 pack 回答 | `/wiki-query [--strict]` |
 | `wiki-narrate` | 针对某个主题生成带引用的简报、通俗解释或渐进式讲解 | `/wiki-narrate <topic>` |
 | `wiki-digest` | 以简报形式总结你在一天、一周或一个月里学到了什么 | `/wiki-digest [period]` |
 | `wiki-context-pack` | 为下游 agent 或任务生成受 token 限制、可直接引用的上下文切片 | `/wiki-context-pack` |
 | `memory-bridge` | 按产出工具浏览并对比已编译的知识 | `/memory-bridge` |
 
-`/wiki-query` 默认走 fast：读取 graph pre-pass、收窄到最多 2 个 `should_read` 页面，生成最小
-artifacts，并由 `scripts/query_check.py` 做确定性验收。`graph-wiki query-prepare` 把机械准备
-（invocation 清理、query id、GraphRAG pre-pass、shape/scale 与答辩前 artifacts）合并成一条命令和
-一份 brief，并在 brief 中直接内联候选证据（锚定章节或短页整页）与 retrieval trace；`graph-wiki
-query-finish` 从答案重新生成紧凑的 answer validation、校验 artifacts、幂等追加本轮的 QUERY 行、
-带日志重新校验并写出完成报告。`graph-wiki page-sections` 仍可用于定向人工阅读。需要完整证据链与独立语义审计时，
-在问题前加 `--strict`（例如 `/wiki-query --strict "有什么变化？"`）。strict 专用规则放在 skill 的
-`references/strict.md`，只在 `--strict` 时加载，因此默认 fast 提示保持紧凑。两种模式都保留 citations、
-lifecycle 标注、visibility 规则与每轮一次 QUERY 日志追加。
+`/wiki-query` 默认走 fast：`graph-wiki query-run` 在一次调用内解析 context、运行 GraphRAG pre-pass、
+把最多 2 个 `should_read` 页面的证据内联、调用一次外部 `graph-wiki-query-synthesizer` 命令完成综合、
+校验并提交 QUERY 日志。synthesizer 从 stdin 读取完整 prompt，只向 stdout 返回 Markdown（一次模型调用、
+不使用工具）；`--synthesizer-command` 可覆盖默认命令名。`--strict`，或 runtime 不适用于 pinned、gap/premise_false、
+项目页或没有 synthesizer 的情况时，skill 使用既有完整流程。`graph-wiki query-prepare` 与
+`query-finish` 仍是该回退路径可组合的确定性首尾；`page-sections` 仍可用于定向人工阅读。
+
+需要完整证据链与独立语义审计时，在问题前加 `--strict`（例如 `/wiki-query --strict "有什么变化？"`）。
+strict 专用规则放在 skill 的 `references/strict.md`，只在 `--strict` 时加载，因此默认 fast 提示保持紧凑。
+两种模式都保留 citations、lifecycle 标注、visibility 规则与每轮一次 QUERY 日志追加。
 
 ## 找回过去的会话
 

@@ -1901,6 +1901,12 @@ def cmd_query_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_query_run(args: argparse.Namespace) -> int:
+    from graph_wiki.query_run import query_run_command
+
+    return query_run_command(args)
+
+
 def _query_finish_vault(args: argparse.Namespace) -> Path | None:
     if args.vault:
         return _resolve_command_vault(args.vault)
@@ -4454,6 +4460,58 @@ def build_parser() -> argparse.ArgumentParser:
     qp.add_argument("--max-read", type=int, default=3, help="should_read page cap (default: 3)")
     qp.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     qp.set_defaults(func=cmd_query_prepare)
+
+    qr = sub.add_parser(
+        "query-run",
+        help=(
+            "run one complete fast query in a single call: resolve context, prepare "
+            "inline evidence, call one external synthesizer, validate, and log"
+        ),
+    )
+    qr.add_argument("question", nargs="?", help="already-cleaned question")
+    qr.add_argument(
+        "--invocation",
+        help="raw user invocation (routing/profile/selector tokens are stripped)",
+    )
+    qr.add_argument(
+        "--artifacts",
+        help=(
+            "invocation artifacts directory; created automatically when omitted. "
+            "An existing wiki-context.json is reused"
+        ),
+    )
+    qr.add_argument("--vault", help="explicit vault path (conflicts with an inline selector)")
+    qr.add_argument(
+        "--synthesizer-command",
+        help=(
+            "external one-shot command receiving the prompt on stdin and returning "
+            "Markdown on stdout; defaults to graph-wiki-query-synthesizer on PATH"
+        ),
+    )
+    qr.add_argument(
+        "--synthesizer-timeout",
+        type=int,
+        default=600,
+        metavar="SECONDS",
+        help="synthesizer subprocess timeout (default: 600)",
+    )
+    qr.add_argument(
+        "--query-shape",
+        choices=("direct", "gap", "premise_false"),
+        help="semantic shape override; non-direct shapes fall back to the full workflow",
+    )
+    qr.add_argument(
+        "--mode",
+        choices=("normal", "index_only", "filtered"),
+        help="query visibility mode (default: normal)",
+    )
+    qr.add_argument("--blocked-tags", help="comma-separated visibility tags to block in filtered mode")
+    qr.add_argument("--index-only", action="store_true", help="lock page-body reads off")
+    qr.add_argument("--filtered", action="store_true", help="use filtered visibility")
+    qr.add_argument("--top", type=int, default=8, help="candidate pages to rank (default: 8)")
+    qr.add_argument("--max-read", type=int, default=3, help="should_read page cap (default: 3)")
+    qr.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    qr.set_defaults(func=cmd_query_run)
 
     qf = sub.add_parser(
         "query-finish",

@@ -630,6 +630,7 @@ Available for automation, scripting, and debugging. Skills call some of these in
 | `graph-query <vault> <question>` | Answer from the wikilink index without reading page bodies |
 | `query-id <question>` | Derive the stable `QUERY` log id for one question (routing token and whitespace normalized; no vault access) |
 | `query-prepare --artifacts <dir>` | Clean a live invocation, derive the query id, run the GraphRAG pre-pass, and write `query-profile.json`/`query-context.md`/`graph-prepass.json`; the fast path then reads at most two candidate pages to inline anchored sections (or a short page whole) and writes `candidate-evidence.json` + `retrieval-trace.json` |
+| `query-run --invocation <text>` | Run the fast query path in one call: resolve context, prepare inline evidence, invoke one external synthesizer, validate, and commit the QUERY log; creates artifacts unless `--artifacts` is supplied |
 | `query-log-check --vault <vault>` | Validate appended `QUERY` lines: format, enums, duplicate `query_id`+`run_id` entries; `--verify-ids` also recomputes each id from its question |
 | `query-finish --artifacts <dir>` | Validate the query artifacts, append the run's `QUERY` line idempotently, revalidate with the log, write `query-completion.md`, and regenerate fast `answer-validation.md` |
 | `page-sections <pages...>` | Extract anchored Markdown sections with exact line ranges for targeted page reads |
@@ -668,6 +669,7 @@ Available for automation, scripting, and debugging. Skills call some of these in
 graph-wiki graph-query /path/to/vault "transformer architecture" --pretty
 graph-wiki query-id "/wiki-query claude video 的执行流程"
 graph-wiki query-prepare --invocation "/wiki-query transformer architecture" --artifacts /tmp/query-run --pretty
+graph-wiki query-run --invocation "/wiki-query transformer architecture" --synthesizer-command /path/to/my-synthesizer --pretty
 graph-wiki page-sections concepts/transformer.md --vault /path/to/vault --term transformer --max-sections 3 --pretty
 graph-wiki query-log-check --vault /path/to/vault --verify-ids --pretty
 graph-wiki query-finish --vault /path/to/vault --artifacts /tmp/query-run --pretty
@@ -766,7 +768,19 @@ artifacts directory name), reruns the check with `--expect-logged`, runs
 accepts several lines for the same `query_id` when each came from a different run;
 a retry of the same run is never duplicated, and an existing line for that run
 whose fields do not match the current answer context is reported as a mismatch
-instead of writing a second line. `page-sections`
+instead of writing a second line. `query-run` combines both commands with the
+single synthesis step: it creates the invocation artifacts itself, resolves the
+context when needed, reuses `query-prepare`, and invokes one external command
+that reads the complete prompt from stdin and writes only Markdown to stdout
+(one model call, no tools). When `--synthesizer-command` is omitted,
+`query-run` looks for `graph-wiki-query-synthesizer` on `PATH`. It strips at
+most one surrounding code fence, writes `query-answer.md`, and commits through
+the same `query-finish` transaction. Strict invocations are rejected with a contract error. Pinned invocations,
+gap/premise-false shapes, project-scoped pages, and missing synthesizers return a
+structured `status: fallback` result instead of forcing the fast path; the
+`wiki-query` skill then falls back to the existing workflow. A successful result
+includes the final Markdown in `answer`, per-stage `timing_ms`, and paths to the
+artifacts. `page-sections`
 returns heading subtrees (excluding the page-title level-1 heading) with original
 line ranges and frontmatter metadata for targeted manual reads.
 

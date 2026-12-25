@@ -309,7 +309,8 @@ def render_skill(workflow_path: Path) -> str:
         "## 运行产物隔离",
         (
             "进入本 skill 时先绑定本次 invocation 的 `run_id` 与绝对 `artifacts_dir`。"
-            "若父 workflow 已传入这两个值，原样继承；否则运行 "
+            "若父 workflow 已传入这两个值，原样继承；若本 skill 的某个步骤明确说明它会在一次调用内"
+            "创建并返回 `run_id` 与 `artifacts_dir`，按该步骤说明执行并直接绑定其返回值；否则运行 "
             f"`graph-wiki artifacts-create --workflow {name}`，解析其 JSON 输出后绑定。"
         ),
         (

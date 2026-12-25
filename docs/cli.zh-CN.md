@@ -607,6 +607,7 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 | `graph-query <vault> <question>` | 只读 wikilink 索引回答问题，不打开页面正文 |
 | `query-id <question>` | 为问题生成稳定的 `QUERY` 日志 id（剥离路由 token、归一空白；不访问 vault） |
 | `query-prepare --artifacts <dir>` | 清理一次 live invocation、生成 query id、运行 GraphRAG pre-pass，并写出 `query-profile.json`/`query-context.md`/`graph-prepass.json`；fast 路径随后只读取最多 2 个候选页，以内联锚定章节（或短页整页）并写出 `candidate-evidence.json` + `retrieval-trace.json` |
+| `query-run --invocation <text>` | 一次调用运行 fast 查询路径：解析 context、准备内联证据、调用一次外部 synthesizer、校验并提交 QUERY 日志；未传 `--artifacts` 时自行创建 artifacts |
 | `query-log-check --vault <vault>` | 校验已追加的 `QUERY` 行：格式、枚举、重复的 `query_id`+`run_id` 记录；`--verify-ids` 同时按问题重算每个 id |
 | `query-finish --artifacts <dir>` | 校验查询 artifacts、幂等追加本轮的 `QUERY` 行、带日志重新校验、写出 `query-completion.md`，并为 fast 重新生成 `answer-validation.md` |
 | `page-sections <pages...>` | 按标题锚定提取 Markdown 章节及其精确行范围，用于定向阅读 |
@@ -645,6 +646,7 @@ CLI 与配置同时覆盖时使用 `cli+config:<resolved-config-path>`。
 graph-wiki graph-query /path/to/vault "transformer architecture" --pretty
 graph-wiki query-id "/wiki-query claude video 的执行流程"
 graph-wiki query-prepare --invocation "/wiki-query transformer architecture" --artifacts /tmp/query-run --pretty
+graph-wiki query-run --invocation "/wiki-query transformer architecture" --synthesizer-command /path/to/my-synthesizer --pretty
 graph-wiki page-sections concepts/transformer.md --vault /path/to/vault --term transformer --max-sections 3 --pretty
 graph-wiki query-log-check --vault /path/to/vault --verify-ids --pretty
 graph-wiki query-finish --vault /path/to/vault --artifacts /tmp/query-run --pretty
@@ -734,7 +736,14 @@ fast `answer-validation.md`，再运行不带日志的 `scripts/query_check.py`�
 `run_id` 作为幂等键追加本轮的 `QUERY` 行（run id 是本轮 invocation 的 artifacts 目录名），再运行带
 `--expect-logged` 的检查与 `query-log-check --verify-ids`，并写出 `query-completion.md`。
 `query-log-check` 允许同一个 `query_id` 有多行，只要它们来自不同的 run；同一 run 重试不会重复追加，
-同一 run 的既有行若与当前答案上下文不一致，命令会报告差异而不是写第二行。`page-sections` 返回
+同一 run 的既有行若与当前答案上下文不一致，命令会报告差异而不是写第二行。`query-run` 把这两条命令与
+单次综合合并：它自行创建 invocation artifacts、在需要时解析 context、复用 `query-prepare`，并调用一个
+外部命令（从 stdin 读取完整 prompt、向 stdout 只写 Markdown；一次模型调用、不使用工具）。未传
+`--synthesizer-command` 时，`query-run` 在 `PATH` 中查找 `graph-wiki-query-synthesizer`。它最多剥离一层
+外包代码围栏，写出 `query-answer.md`，并通过同一个 `query-finish` 事务提交。strict 调用会以 contract error 拒绝。pinned、gap/premise_false、
+项目页以及缺少 synthesizer 的情况会返回结构化 `status: fallback`，不会强行继续 fast 路径；随后
+`wiki-query` skill 会回退到既有流程。成功结果会在 `answer` 中给出最终 Markdown，并包含分阶段 `timing_ms`
+与 artifacts 路径。`page-sections` 返回
 按标题切分的章节（不把页面一级标题当章节）及原始行范围与 frontmatter 元数据，用于定向人工阅读。
 
 `log-append` 是结构化 `log.md` 事件的唯一写入者。`log.md` 只保留当月：当追加跨入新的月份时，已结束
